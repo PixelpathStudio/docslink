@@ -1,6 +1,6 @@
 {
   "name": "docslink",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Share PDFs and videos as tracked links from your own Cloudflare account: a viewer, first-party view analytics, a CLI and an Agent Skill.",
   "license": "MIT",
   "type": "module",
@@ -38,5 +38,15 @@
     "pdfjs-dist": "^5.4.0",
     "typescript": "^5.6.0"
   },
-  "keywords": ["cloudflare", "workers", "r2", "d1", "pdf", "docsend", "analytics", "agent-skill", "mcp"]
+  "keywords": [
+    "cloudflare",
+    "workers",
+    "r2",
+    "d1",
+    "pdf",
+    "docsend",
+    "analytics",
+    "agent-skill",
+    "mcp"
+  ]
 }
