@@ -1,10 +1,82 @@
 # docslink
 
-Share PDFs and videos as tracked links from **your own Cloudflare account**.
-You get a link you can send, and a record of what happened when people opened
-it: when, for how long, time on each page, how far they read, whether they
-downloaded it, and roughly where from. Like DocSend, but you host it, it runs
-on Cloudflare's free tier, and it sets no cookies.
+Share PDFs and videos as tracked links from **your own Cloudflare account**,
+and see who opened them, for how long, and how far they read.
+
+**Install it by asking your coding agent.** Paste this into Claude Code or Codex:
+
+```text
+Install docslink for me: github.com/PixelpathStudio/docslink
+```
+
+It installs the docslink skill and then sets up with you. You click **Allow**
+on Cloudflare's login page, choose your own domain or a free workers.dev
+address, and say whether you want email alerts. From then on, ask *"share
+~/Downloads/proposal.pdf with Jane and Raj"* or *"did Jane read it?"*.
+
+## Installing with Claude Code or Codex (for AI agents)
+
+If a user asked you to install docslink, follow these steps in order. You don't
+need to clone this repo, run `npm install` or `npm link`. Those steps are only
+for people changing the code.
+
+1. **Install the skill first.**
+   ```bash
+   npx --yes docslink@latest install-skill
+   ```
+   This copies the skill to `~/.claude/skills/docslink`. It also copies it to
+   `~/.codex/skills/docslink` when `~/.codex` exists. In Codex, add `--codex`
+   to be sure. The command prints each path it wrote. If your sandbox blocks
+   network access or writing to the home folder, ask the user to approve
+   running it outside the sandbox.
+2. **Check what setup needs.**
+   ```bash
+   npx --yes docslink@latest doctor --json
+   ```
+   If `configured` and `reachable` are both `true`, it's already set up. Skip to
+   step 6.
+3. **Read the installed `SKILL.md` and follow it.** It is in the folder from
+   step 1, for example `~/.claude/skills/docslink/SKILL.md`. Read it now,
+   because a skill installed during this chat may not load until the next one.
+   Its section 2 covers setup step by step. The skill folder also carries the
+   CLI, as `scripts/docslink.mjs`.
+4. **Ask the user, in one message, only what is theirs to decide.** SKILL.md
+   section 2 has the full list. In short:
+   - Their own domain (for example `docs.acme.com`, which must be on
+     Cloudflare) or a free `*.workers.dev` address. If they give a domain, run
+     `doctor --domain <domain> --json` before `init`.
+   - Whether they have a Cloudflare account, and which one if they have
+     several.
+   - Whether they want an email when someone reads a link, and to which
+     addresses.
+   - The name readers see in link previews (`--site-name`).
+5. **Run `docslink init`.** It opens Cloudflare's login page in the user's
+   browser. Tell the user to click **Allow** there. They do this themselves,
+   and you never log in for them.
+6. **When it's done,** give the user their address, run `docslink dashboard`
+   or show its URL, and offer to share a first file.
+
+**Never:**
+- Print, paste or save the owner token. That covers `docslink token` and
+  `DOCSLINK_TOKEN`, in chat, commits or any file other than
+  `~/.config/docslink/config.json`.
+- Ask for a Resend API key in chat. The user types it into the terminal
+  prompt.
+- Delete links or view data without asking first.
+
+**Claude.ai or the Claude desktop app chat:** these run skills in a sandbox
+that has no browser for Cloudflare's login. Set up first in Claude Code, Codex
+or a terminal. Then run
+`docslink install-skill --zip docslink-skill.zip --with-token` and upload the
+zip under Settings → Capabilities → Skills. It carries your key, so keep it
+private.
+
+## What it is
+
+Each link opens a viewer that records when it was opened, active time on each
+page, how far the reader got, downloads, and city and device. It sets no
+cookies and stores no IP addresses. It's like DocSend, but you host it, and it
+runs on Cloudflare's free tier.
 
 - **Worker** (`src/`) serves the viewer, the files (with byte ranges, so page 1
   of a large deck shows before the rest has loaded) and a token-protected API.
@@ -15,35 +87,40 @@ on Cloudflare's free tier, and it sets no cookies.
   and Codex share files and answer "did they read it?".
 - **MCP server** (`mcp/server.mjs`) offers the same tools to any MCP client.
 
-## Quick start
+## Quick start by hand
 
-You need Node 20+ and a Cloudflare account (the free plan is enough).
+*AI agents: use the [steps above](#installing-with-claude-code-or-codex-for-ai-agents)
+instead. They ask the user first.*
 
-```bash
-git clone https://github.com/PixelpathStudio/docslink && cd docslink
-npm install
-npm run setup          # same as: npx docslink init
-```
-
-`init` opens Cloudflare's login in your browser if needed, then creates an R2
-bucket (`docslink-files`) and a D1 database (`docslink-views`), creates the events
-table, deploys the Worker to `docslink.<your-subdomain>.workers.dev`, sets a
-random owner token as the Worker secret `DOCSLINK_TOKEN`, and saves the address
-and token to `~/.config/docslink/config.json` (readable only by you).
+You need Node 20.18.1 or newer and a Cloudflare account (the free plan is
+enough).
 
 ```bash
-npm link               # puts `docslink` on your PATH (or use `node cli/docslink.mjs`)
-docslink share deck.pdf --title "Acme × Example: proposal"
+npx docslink init                # add --domain docs.example.com for your own domain
+npx docslink share deck.pdf --title "Acme × Example: proposal"
 # Shared: Acme × Example: proposal
 # https://docslink.you.workers.dev/acme-example-proposal-k3m9qa
-docslink stats
+npx docslink stats
 ```
 
-Options: `docslink init --domain docs.example.com` serves it on your own domain
-(the zone must be on Cloudflare; the edge cache only works on a custom domain),
-`--name` changes the Worker/bucket/database names, `--location wnam|enam|weur|eeur|apac|oc`
-places the bucket near your readers. If your login has several Cloudflare
-accounts, set `CLOUDFLARE_ACCOUNT_ID` first.
+`init` opens Cloudflare's login page in your browser if needed. It then:
+- creates an R2 bucket (`docslink-files`) and a D1 database (`docslink-views`)
+  with the events table,
+- deploys the Worker to `docslink.<your-subdomain>.workers.dev`,
+- sets a random owner token as the Worker secret `DOCSLINK_TOKEN`,
+- saves the address and token to `~/.config/docslink/config.json`, readable
+  only by you.
+
+Run `npm i -g docslink` to type `docslink` instead of `npx docslink`.
+
+`docslink init` options:
+- `--domain docs.example.com` serves it on your own domain. The zone must be on
+  Cloudflare, and the edge cache only works on a custom domain.
+- `--no-domain` uses workers.dev.
+- `--site-name "Acme"` sets the name shown in link previews.
+- `--account <id>` picks the account if your login has several.
+- `--name` changes the Worker, bucket and database names.
+- `--location wnam|enam|weur|eeur|apac|oc` places the bucket near your readers.
 
 ### Deploy to Cloudflare button
 
@@ -150,44 +227,15 @@ docslink alerts test
 
 ## Use it from Claude or Codex
 
-Install the skill, then just talk to Claude:
+With the skill installed (see [Installing with Claude Code or Codex](#installing-with-claude-code-or-codex-for-ai-agents)),
+just talk to it. Say *"share ~/Downloads/proposal.pdf with Jane at Acme and Raj
+at Beta"* and it asks whether you want personal links or one common link, what
+title the reader sees, and whether to allow downloads. Then it hands you the
+links ready to paste. Ask *"did Jane open the Acme proposal? how far did she
+get?"* and it reads the stats.
 
-```bash
-npx docslink install-skill        # or, from a clone: node cli/docslink.mjs install-skill
-# → ~/.claude/skills/docslink (+ ~/.codex/skills/docslink if ~/.codex exists)
-```
-
-You don't need to run `init` yourself. The first time you say *"share
-~/Downloads/proposal.pdf"*, Claude checks with `docslink doctor`, sees it isn't
-set up, and asks the questions only you can answer, in one go:
-
-- your own domain (e.g. `docs.acme.com`) or a free workers.dev address,
-- whether you have a Cloudflare account (and which one, if you have several),
-- whether you want an email when someone reads a link, and to which addresses.
-
-It checks the domain's DNS is on Cloudflare (and explains how to move it if not),
-runs `docslink init`, tells you to click **Allow** on the Cloudflare page that
-opens, and waits until your domain answers. For alerts it picks the sending
-method (Cloudflare Email Routing on your own domain, otherwise Resend), tells
-you the two clicks Cloudflare needs, and sends a test email. After that, each time you share
-something it asks:
-
-- **personal links** (one per person, so you see who read what) or **one common link**,
-- the title the reader sees (it proposes one), and whether to allow downloads,
-
-then uploads, and hands you the links ready to paste. Ask *"did Jane open the
-Acme proposal? how far did she get?"* and it reads the stats.
-
-The installed skill is self-contained: it carries the CLI and the Worker code,
+The installed skill is self-contained. It carries the CLI and the Worker code,
 and fetches wrangler with npx when setting up, so it works without this repo.
-
-**Claude.ai / desktop app (skill upload):** `docslink install-skill --zip
-docslink-skill.zip`, then upload it under Settings → Capabilities → Skills.
-Claude.ai runs skills in a sandbox that can't open a Cloudflare login page or
-see `~/.config/docslink`, so set up first (in Claude Code, Codex or a terminal),
-then build the zip with `--with-token` so it carries your address and key (keep
-that zip private), and allow your docs domain under code execution → allowed
-domains.
 
 ### MCP
 
@@ -245,6 +293,9 @@ Everything fits in Cloudflare's free tier for normal use. Things that matter:
 ## Development
 
 ```bash
+git clone https://github.com/PixelpathStudio/docslink && cd docslink
+npm install
+npm link             # puts this checkout's `docslink` on your PATH
 npm run dev          # wrangler dev on :8787 with local R2 + D1 (token: dev-token-change-me)
 DOCSLINK_URL=http://localhost:8787 DOCSLINK_TOKEN=dev-token-change-me docslink share x.pdf
 npm test             # end-to-end against a local Worker; touches no Cloudflare account
