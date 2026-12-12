@@ -9,17 +9,17 @@
 <link rel="stylesheet" href="/dashboard.css">
 </head>
 <body>
-<header class="top">
-	<div class="brand">{{SITE_NAME}} <span>doclink</span></div>
+<header class="top"><div class="top-in">
+	<div class="brand">{{SITE_NAME}}</div>
 	<nav id="tabs" hidden>
 		<a href="?tab=links" data-tab="links">Links</a>
 		<a href="?tab=visits" data-tab="visits">Visits</a>
 		<a href="?tab=share" data-tab="share">Share</a>
 		<a href="?tab=alerts" data-tab="alerts">Alerts</a>
 	</nav>
-	<button id="signout" class="ghost" hidden>Sign out</button>
-</header>
-<main id="main"><p class="muted">Loading…</p></main>
+	<button id="signout" hidden>Sign out</button>
+</div></header>
+<main id="main"></main>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="/dashboard.js"></script>
 </body>
