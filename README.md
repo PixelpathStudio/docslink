@@ -20,7 +20,7 @@ on Cloudflare's free tier, and it sets no cookies.
 You need Node 20+ and a Cloudflare account (the free plan is enough).
 
 ```bash
-git clone https://github.com/OWNER/doclink && cd doclink
+git clone https://github.com/PixelpathStudio/doclink && cd doclink
 npm install
 npm run setup          # same as: npx doclink init
 ```
@@ -47,7 +47,7 @@ accounts, set `CLOUDFLARE_ACCOUNT_ID` first.
 
 ### Deploy to Cloudflare button
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/OWNER/doclink)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/PixelpathStudio/doclink)
 
 The button forks the repo into your GitHub account, provisions the R2 bucket
 and D1 database from `wrangler.jsonc`, and asks for `DOCLINK_TOKEN` (any long
