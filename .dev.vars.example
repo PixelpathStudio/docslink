@@ -1,3 +1,5 @@
-# Token that unlocks /stats and /api/* (views, visits, links). Use a long random
-# string, e.g. `openssl rand -hex 24`. `doclink init` makes one for you.
-STATS_TOKEN=
+# Token that unlocks the dashboard and /api/* (views, visits, links, uploads).
+# Use a long random string, e.g. `openssl rand -hex 24`. `doclink init` makes one
+# for you; `doclink dev` sets one by itself, so this file is only for plain
+# `wrangler dev`.
+DOCLINK_TOKEN=

@@ -29,7 +29,7 @@
 	// Files (files/<name>) and link manifests (links/<slug>.json).
 	"r2_buckets": [{ "binding": "DOCS", "bucket_name": "doclink-files" }],
 
-	// View events. Read only by /api/* (behind STATS_TOKEN), never by the viewer.
+	// View events. Read only by /api/* (behind DOCLINK_TOKEN), never by the viewer.
 	"d1_databases": [
 		{
 			"binding": "DB",
