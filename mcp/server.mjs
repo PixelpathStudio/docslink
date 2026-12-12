@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// A small MCP server (stdio, no dependencies) that exposes doclink to any MCP
-// client: share a file, list links, read views. It runs the doclink CLI with
-// --json, so it uses the same config (~/.config/doclink or DOCLINK_URL +
-// DOCLINK_TOKEN) and never sees or returns the token.
+// A small MCP server (stdio, no dependencies) that exposes docslink to any MCP
+// client: share a file, list links, read views. It runs the docslink CLI with
+// --json, so it uses the same config (~/.config/docslink or DOCSLINK_URL +
+// DOCSLINK_TOKEN) and never sees or returns the token.
 //
-//   claude mcp add doclink -- node /path/to/doclink/mcp/server.mjs
+//   claude mcp add docslink -- node /path/to/docslink/mcp/server.mjs
 //
 // Protocol: JSON-RPC 2.0, one message per line on stdin/stdout.
 
@@ -15,14 +15,14 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const CLI = join(ROOT, "cli/doclink.mjs");
+const CLI = join(ROOT, "cli/docslink.mjs");
 const VERSION = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
 
 const TOOLS = [
 	{
 		name: "share_file",
 		description:
-			"Upload a local PDF or video (mp4, webm, mov) to the user's doclink and return tracked links: one common link, or one personal link per recipient. Ask the user which they want if they haven't said. Each link records who opened it, time per page, how far they got and where (city level). Pass slug to replace the file behind an existing link.",
+			"Upload a local PDF or video (mp4, webm, mov) to the user's docslink and return tracked links: one common link, or one personal link per recipient. Ask the user which they want if they haven't said. Each link records who opened it, time per page, how far they got and where (city level). Pass slug to replace the file behind an existing link.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -42,7 +42,7 @@ const TOOLS = [
 	},
 	{
 		name: "list_links",
-		description: "List every doclink link with its title, URL, kind and creation time.",
+		description: "List every docslink link with its title, URL, kind and creation time.",
 		inputSchema: { type: "object", properties: {} },
 	},
 	{
@@ -78,7 +78,7 @@ const TOOLS = [
 function cli(args) {
 	return new Promise((ok) => {
 		execFile(process.execPath, [CLI, ...args, "--json"], { maxBuffer: 32 << 20, timeout: 15 * 60_000 }, (err, stdout, stderr) => {
-			if (err) ok({ isError: true, text: (stderr || err.message).trim().replace(/^doclink: /, "") });
+			if (err) ok({ isError: true, text: (stderr || err.message).trim().replace(/^docslink: /, "") });
 			else ok({ isError: false, text: stdout.trim() });
 		});
 	});
@@ -123,8 +123,8 @@ async function handle(msg) {
 				result: {
 					protocolVersion: params?.protocolVersion || "2025-06-18",
 					capabilities: { tools: {} },
-					serverInfo: { name: "doclink", version: VERSION },
-					instructions: "Share local PDFs/videos as tracked links and read who viewed them. Never ask for or reveal the doclink token.",
+					serverInfo: { name: "docslink", version: VERSION },
+					instructions: "Share local PDFs/videos as tracked links and read who viewed them. Never ask for or reveal the docslink token.",
 				},
 			});
 		if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });

@@ -1,10 +1,10 @@
-// doclink dashboard: links and their views, recent visits, sharing a file, and
+// docslink dashboard: links and their views, recent visits, sharing a file, and
 // email alerts. Talks to /api/* with the owner token, which it takes from the
 // URL fragment (#token=…, never sent to the server) or a sign-in form, and keeps
 // in sessionStorage (or localStorage if "remember" is ticked).
 
 const main = document.getElementById("main");
-const KEY = "doclink-token";
+const KEY = "docslink-token";
 const TYPES = { pdf: "application/pdf", mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
 const MAX_UPLOAD = 95 * 1024 * 1024;
 
@@ -99,7 +99,7 @@ function signIn(msg = "") {
 		<label class="f"><span>Key</span><input type="password" autocomplete="off" required autofocus></label>
 		<label class="check"><input type="checkbox"> Remember on this device</label>
 		<button class="btn" style="width:100%">Open dashboard</button>
-		<div class="s">Run <code>doclink dashboard</code> to open this signed in.</div></form>`;
+		<div class="s">Run <code>docslink dashboard</code> to open this signed in.</div></form>`;
 	main.querySelector("form").onsubmit = (e) => {
 		e.preventDefault();
 		token = main.querySelector("input[type=password]").value.trim();
@@ -280,7 +280,7 @@ function sharePage() {
 	const pick = (f) => {
 		const ext = f?.name.split(".").pop().toLowerCase();
 		if (!f || !TYPES[ext]) return toast("PDF, MP4, WebM or MOV only");
-		if (f.size > MAX_UPLOAD) return toast("Over 95 MB: share it with `doclink share` instead");
+		if (f.size > MAX_UPLOAD) return toast("Over 95 MB: share it with `docslink share` instead");
 		file = f;
 		$("drop").classList.add("has");
 		$("fname").textContent = f.name;
@@ -360,7 +360,7 @@ async function alertsPage() {
 	const on = (v) => (s.alerts.on === v ? "checked" : "");
 	main.innerHTML = `<form class="card form" id="f">
 		<div class="state${st.ready ? " ok" : ""}"><i></i><span>${
-			st.ready ? `Sending with ${via}${s.email.from ? ` from ${esc(s.email.from)}` : ""}` : `Email sending isn't set up. Ask Claude to “set up doclink email alerts”.`
+			st.ready ? `Sending with ${via}${s.email.from ? ` from ${esc(s.email.from)}` : ""}` : `Email sending isn't set up. Ask Claude to “set up docslink email alerts”.`
 		}</span></div>
 		<label class="f"><span>Send alerts to</span><textarea id="to" placeholder="One address per line">${esc(s.alerts.to.join("\n"))}</textarea></label>
 		<div class="f"><span>Email me when someone</span></div>

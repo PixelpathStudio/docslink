@@ -1,20 +1,20 @@
 {
-	// doclink: tracked document links on your own Cloudflare account.
+	// docslink: tracked document links on your own Cloudflare account.
 	//
 	// This file is for the "Deploy to Cloudflare" button, which reads it as it is
 	// and provisions the bucket and database for you (the Worker creates its tables
 	// on first use).
 	//
-	// `doclink init` doesn't use this file: it creates the bucket and database and
+	// `docslink init` doesn't use this file: it creates the bucket and database and
 	// writes its own config (with their ids, your domain, email sending) to
-	// ~/.config/doclink/wrangler.json. After `init`, redeploy with `doclink deploy`.
+	// ~/.config/docslink/wrangler.json. After `init`, redeploy with `docslink deploy`.
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "doclink",
+	"name": "docslink",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-03-01",
 
 	// Served on <name>.<your-subdomain>.workers.dev by default. For your own
-	// domain, run `doclink init --domain docs.example.com` or uncomment:
+	// domain, run `docslink init --domain docs.example.com` or uncomment:
 	// "routes": [{ "pattern": "docs.example.com", "custom_domain": true }],
 	"workers_dev": true,
 
@@ -27,13 +27,13 @@
 	},
 
 	// Files (files/<name>) and link manifests (links/<slug>.json).
-	"r2_buckets": [{ "binding": "DOCS", "bucket_name": "doclink-files" }],
+	"r2_buckets": [{ "binding": "DOCS", "bucket_name": "docslink-files" }],
 
-	// View events. Read only by /api/* (behind DOCLINK_TOKEN), never by the viewer.
+	// View events. Read only by /api/* (behind DOCSLINK_TOKEN), never by the viewer.
 	"d1_databases": [
 		{
 			"binding": "DB",
-			"database_name": "doclink-views",
+			"database_name": "docslink-views",
 			"migrations_dir": "migrations"
 		}
 	],
@@ -56,7 +56,7 @@
 		"SITE_NAME": "Shared document"
 	},
 
-	// Secrets: DOCLINK_TOKEN (required: unlocks /api/* and the dashboard),
+	// Secrets: DOCSLINK_TOKEN (required: unlocks /api/* and the dashboard),
 	// RESEND_API_KEY (optional: email alerts through Resend).
 	"observability": { "logs": { "enabled": true } }
 }

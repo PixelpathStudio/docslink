@@ -5,39 +5,39 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 WORK=$(mktemp -d)
 PORT=${PORT:-8791}
-export DOCLINK_CONFIG_DIR="$WORK/config" DOCLINK_URL="http://localhost:$PORT" DOCLINK_TOKEN="e2e-token-$$"
+export DOCSLINK_CONFIG_DIR="$WORK/config" DOCSLINK_URL="http://localhost:$PORT" DOCSLINK_TOKEN="e2e-token-$$"
 UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
-CLI="${DOCLINK_CLI:-node cli/doclink.mjs}"
+CLI="${DOCSLINK_CLI:-node cli/docslink.mjs}"
 cleanup() { [[ -n "${DEV_PID:-}" ]] && kill "$DEV_PID" 2>/dev/null; wait 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { printf '  ok  %s\n' "$1"; }
 die() { printf 'FAIL  %s\n' "$1" >&2; [[ -f "$WORK/dev.log" ]] && tail -20 "$WORK/dev.log" >&2; exit 1; }
 
-$CLI dev --port "$PORT" --dev-token "$DOCLINK_TOKEN" --persist "$WORK/state" >"$WORK/dev.log" 2>&1 &
+$CLI dev --port "$PORT" --dev-token "$DOCSLINK_TOKEN" --persist "$WORK/state" >"$WORK/dev.log" 2>&1 &
 DEV_PID=$!
-for _ in $(seq 60); do curl -sf "$DOCLINK_URL/" >/dev/null 2>&1 && break; sleep 1; done
-curl -sf "$DOCLINK_URL/" >/dev/null || die "wrangler dev did not start"
-pass "local Worker up on $DOCLINK_URL"
+for _ in $(seq 60); do curl -sf "$DOCSLINK_URL/" >/dev/null 2>&1 && break; sleep 1; done
+curl -sf "$DOCSLINK_URL/" >/dev/null || die "wrangler dev did not start"
+pass "local Worker up on $DOCSLINK_URL"
 
 node test/make-fixture.mjs "$WORK/Quarterly Review.pdf" 3
 SHARE=$($CLI share "$WORK/Quarterly Review.pdf" --title "Quarterly review" --json)
 SLUG=$(node -pe 'JSON.parse(process.argv[1]).slug' "$SHARE")
 FILE=$(node -pe 'JSON.parse(process.argv[1]).file' "$SHARE")
 [[ "$FILE" =~ ^files/quarterly-review-[0-9a-f]{10}\.pdf\?v=[0-9a-f]{10}$ ]] || die "versioned file name: $FILE"
-pass "share → $DOCLINK_URL/$SLUG"
+pass "share → $DOCSLINK_URL/$SLUG"
 
-[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCLINK_URL/$SLUG") == 200 ]] || die "viewer page"
-curl -s "$DOCLINK_URL/$SLUG" | grep -q 'noindex' || die "viewer is noindex"
-curl -s "$DOCLINK_URL/links/$SLUG.json" | grep -q '"Quarterly review"' || die "manifest"
-[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-99' "$DOCLINK_URL/$FILE") == 206 ]] || die "byte range"
-[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=999999-' "$DOCLINK_URL/$FILE") == 416 ]] || die "range past end"
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCSLINK_URL/$SLUG") == 200 ]] || die "viewer page"
+curl -s "$DOCSLINK_URL/$SLUG" | grep -q 'noindex' || die "viewer is noindex"
+curl -s "$DOCSLINK_URL/links/$SLUG.json" | grep -q '"Quarterly review"' || die "manifest"
+[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-99' "$DOCSLINK_URL/$FILE") == 206 ]] || die "byte range"
+[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=999999-' "$DOCSLINK_URL/$FILE") == 416 ]] || die "range past end"
 pass "viewer, manifest, byte ranges"
 
-[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCLINK_URL/api/stats") == 404 ]] || die "api without token"
-[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' "$DOCLINK_URL/api/stats") == 404 ]] || die "api with wrong token"
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCSLINK_URL/api/stats") == 404 ]] || die "api without token"
+[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong' "$DOCSLINK_URL/api/stats") == 404 ]] || die "api with wrong token"
 pass "owner API refuses missing or wrong token"
 
-ev() { curl -s -o /dev/null -w '%{http_code}' -A "$1" -H 'Content-Type: text/plain' -X POST --data "$2" "$DOCLINK_URL/e"; }
+ev() { curl -s -o /dev/null -w '%{http_code}' -A "$1" -H 'Content-Type: text/plain' -X POST --data "$2" "$DOCSLINK_URL/e"; }
 V=visit-$$-aaaa
 [[ $(ev "$UA" "[{\"slug\":\"$SLUG\",\"visit\":\"$V\",\"event\":\"open\",\"total\":3},{\"slug\":\"$SLUG\",\"visit\":\"$V\",\"event\":\"page\",\"page\":1,\"seconds\":12.5,\"total\":3},{\"slug\":\"$SLUG\",\"visit\":\"$V\",\"event\":\"page\",\"page\":2,\"seconds\":30,\"total\":3},{\"slug\":\"$SLUG\",\"visit\":\"$V\",\"event\":\"page\",\"page\":3,\"seconds\":4,\"total\":3},{\"slug\":\"$SLUG\",\"visit\":\"$V\",\"event\":\"complete\",\"total\":3}]") == 204 ]] || die "events"
 ev "Mozilla/5.0 (compatible; Mimecast Safe Links)" "{\"slug\":\"$SLUG\",\"visit\":\"scanner-$$-bbbb\",\"event\":\"open\",\"total\":3}" >/dev/null
@@ -71,27 +71,27 @@ if (r.length !== 2 || r[0].recipient !== "Jane Doe, Acme" || /jane/.test(r[0].sl
 ' "$PERS"
 $CLI links --json | grep -q '"recipient": "Raj Patel, Beta"' || die "links list recipient"
 JSLUG=$(node -pe 'JSON.parse(process.argv[1])[0].slug' "$PERS")
-curl -s "$DOCLINK_URL/$JSLUG" | grep -q "Jane" && die "viewer page leaks recipient"
-curl -s "$DOCLINK_URL/links/$JSLUG.json" | grep -q "Jane" && die "public manifest leaks recipient"
+curl -s "$DOCSLINK_URL/$JSLUG" | grep -q "Jane" && die "viewer page leaks recipient"
+curl -s "$DOCSLINK_URL/links/$JSLUG.json" | grep -q "Jane" && die "public manifest leaks recipient"
 SWAP=$($CLI share "$WORK/Quarterly Review.pdf" --slug "$JSLUG" --json)
 node -e 'const r = JSON.parse(process.argv[1]); if (!r.replaced || r.recipient !== "Jane Doe, Acme" || r.title !== "Quarterly review") { console.error("FAIL  swap keeps details", r); process.exit(1); }' "$SWAP"
 $CLI share "$WORK/Quarterly Review.pdf" --slug no-such-link-zz --json >/dev/null 2>&1 && die "swap to a missing slug made a new link"
 pass "personal links per recipient (--for), recipient never public, swap keeps details"
 
 [[ $($CLI alerts --to "owner@example.com" --on opened --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).alerts.to[0]') == owner@example.com ]] || die "alert settings"
-curl -s -X PUT -H "Authorization: Bearer $DOCLINK_TOKEN" -H 'Content-Type: application/json' -d '{"email":{"provider":"cloudflare","from":"alerts@example.com"}}' "$DOCLINK_URL/api/settings" >/dev/null
+curl -s -X PUT -H "Authorization: Bearer $DOCSLINK_TOKEN" -H 'Content-Type: application/json' -d '{"email":{"provider":"cloudflare","from":"alerts@example.com"}}' "$DOCSLINK_URL/api/settings" >/dev/null
 $CLI alerts test --json | grep -q '"sent": true' || die "test email"
 [[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') -ge 1 ]] || die "alert run sends"
 [[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') == 0 ]] || die "alert run repeats"
 pass "alerts: settings, test email, one email per visit"
-[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCLINK_URL/dashboard") == 200 ]] || die "dashboard"
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCSLINK_URL/dashboard") == 200 ]] || die "dashboard"
 pass "dashboard page"
 
 $CLI watch --every 5m >/dev/null 2>&1 && die "watch accepted a 5 minute poll"
 pass "watch refuses polls under 10 minutes"
 
 $CLI unshare "$SLUG" >/dev/null
-[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCLINK_URL/links/$SLUG.json") == 404 ]] || die "unshare"
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCSLINK_URL/links/$SLUG.json") == 404 ]] || die "unshare"
 pass "unshare"
 
 echo "All end-to-end checks passed."

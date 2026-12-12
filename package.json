@@ -1,11 +1,11 @@
 {
-  "name": "doclink-cf",
+  "name": "docslink",
   "version": "0.1.0",
   "description": "Share PDFs and videos as tracked links from your own Cloudflare account: a viewer, first-party view analytics, a CLI and an Agent Skill.",
   "license": "MIT",
   "type": "module",
   "bin": {
-    "doclink": "cli/doclink.mjs"
+    "docslink": "cli/docslink.mjs"
   },
   "files": [
     "cli",
@@ -22,8 +22,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "setup": "node cli/doclink.mjs init",
-    "dev": "node cli/doclink.mjs dev",
+    "setup": "node cli/docslink.mjs init",
+    "dev": "node cli/docslink.mjs dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "vendor:pdfjs": "node scripts/vendor-pdfjs.mjs",

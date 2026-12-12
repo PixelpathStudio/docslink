@@ -1,4 +1,4 @@
-// doclink viewer: one shared link at /<slug>. Reads /links/<slug>.json, then shows
+// docslink viewer: one shared link at /<slug>. Reads /links/<slug>.json, then shows
 // a PDF one page at a time (drawn by pdf.js straight from the file, so text stays
 // sharp at any zoom and page 1 shows before a large file has loaded), or a video.
 //

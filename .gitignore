@@ -2,7 +2,7 @@ node_modules/
 .wrangler/
 .dev.vars
 wrangler.local.jsonc
-.doclink/
+.docslink/
 *.log
 .DS_Store
 /config.json

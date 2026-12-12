@@ -1,4 +1,4 @@
-// doclink: share PDFs and videos as tracked links, on your own Cloudflare account.
+// docslink: share PDFs and videos as tracked links, on your own Cloudflare account.
 //
 // Public (what a link's visitor touches):
 //   GET  /<slug>               the viewer page (public/viewer.html)
@@ -6,7 +6,7 @@
 //   GET  /files/<name>         the PDF or video, with byte ranges (pdf.js loads page 1 first)
 //   POST /e                    viewer events (sendBeacon, text/plain JSON)
 //
-// Owner only (DOCLINK_TOKEN as "Authorization: Bearer <token>"):
+// Owner only (DOCSLINK_TOKEN as "Authorization: Bearer <token>"):
 //   GET    /api/stats            one row per link: visits, time, pages seen, where
 //   GET    /api/stats?slug=…     one link: time per page and its visits
 //   GET    /api/visits?since=…   recent visits, newest first (poll every ≥10 min)
@@ -37,12 +37,12 @@ export interface Env {
 	DOCS: R2Bucket;
 	DB: D1Database;
 	ASSETS: Fetcher;
-	/** Cloudflare Email Routing (optional; added by `doclink email --provider cloudflare`). */
+	/** Cloudflare Email Routing (optional; added by `docslink email --provider cloudflare`). */
 	EMAIL?: SendEmail;
 	RESEND_API_KEY?: string;
 	ALLOWED_ORIGINS?: string;
 	SITE_NAME?: string;
-	DOCLINK_TOKEN?: string;
+	DOCSLINK_TOKEN?: string;
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{2,79}$/;
@@ -233,7 +233,7 @@ export function parseRangeSpec(
 
 // ── edge cache ───────────────────────────────────────────────────────────────
 // Keeps responses at the visitor's Cloudflare location so repeat requests skip
-// the trip to R2. Free and per location. Files uploaded by doclink carry ?v=<hash>
+// the trip to R2. Free and per location. Files uploaded by docslink carry ?v=<hash>
 // of their content, so a new upload is a new cache entry, never a stale one, and
 // versioned files can be kept for 30 days. (The Cache API only works on a custom
 // domain; on workers.dev these calls do nothing and every request goes to R2.)
@@ -823,14 +823,14 @@ function authorised(request: Request, env: Env): boolean {
 	const header = request.headers.get("Authorization") ?? "";
 	const token = header.startsWith("Bearer ")
 		? header.slice(7).trim()
-		: (request.headers.get("X-Doclink-Token") ?? "");
-	return !!env.DOCLINK_TOKEN && !!token && timingSafeEqual(token, env.DOCLINK_TOKEN);
+		: (request.headers.get("X-Docslink-Token") ?? "");
+	return !!env.DOCSLINK_TOKEN && !!token && timingSafeEqual(token, env.DOCSLINK_TOKEN);
 }
 
 async function api(request: Request, env: Env, url: URL): Promise<Response> {
 	// Unauthorised calls get a 404, so the API's existence isn't advertised.
-	if (!env.DOCLINK_TOKEN)
-		return json({ error: "DOCLINK_TOKEN is not set on this Worker" }, 503);
+	if (!env.DOCSLINK_TOKEN)
+		return json({ error: "DOCSLINK_TOKEN is not set on this Worker" }, 503);
 	if (!authorised(request, env)) return json({ error: "Not found" }, 404);
 	const path = url.pathname;
 	const bots = url.searchParams.has("bots");
@@ -902,9 +902,9 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 				env,
 				settings,
 				to,
-				"doclink test email",
-				`This is a test from ${env.SITE_NAME || "doclink"} at ${url.origin}. Alerts will look like this when someone reads a link.`,
-				`<p style="font:14px -apple-system,sans-serif">This is a test from <b>${escapeHtml(env.SITE_NAME || "doclink")}</b> at ${escapeHtml(url.origin)}.<br>Alerts arrive like this when someone reads one of your links.</p>`,
+				"docslink test email",
+				`This is a test from ${env.SITE_NAME || "docslink"} at ${url.origin}. Alerts will look like this when someone reads a link.`,
+				`<p style="font:14px -apple-system,sans-serif">This is a test from <b>${escapeHtml(env.SITE_NAME || "docslink")}</b> at ${escapeHtml(url.origin)}.<br>Alerts arrive like this when someone reads one of your links.</p>`,
 			);
 			return json({ sent: true, to: to.filter((t) => !failures.some((f) => f.startsWith(`${t}:`))), failed: failures });
 		} catch (err) {

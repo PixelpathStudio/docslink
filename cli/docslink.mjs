@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// doclink: share PDFs and videos as tracked links from your own Cloudflare account.
-// Run `doclink help` for the commands.
+// docslink: share PDFs and videos as tracked links from your own Cloudflare account.
+// Run `docslink help` for the commands.
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -23,7 +23,7 @@ const VERSION = (() => {
 })();
 const IN_SKILL = existsSync(join(ROOT, "SKILL.md"));
 
-const CONFIG_DIR = process.env.DOCLINK_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "doclink");
+const CONFIG_DIR = process.env.DOCSLINK_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "docslink");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 const WRANGLER_CONFIG = join(CONFIG_DIR, "wrangler.json");
 
@@ -62,14 +62,14 @@ function parseArgs(argv) {
 }
 
 function loadConfig() {
-	// ~/.config/doclink/config.json, else a config.json inside an installed skill
+	// ~/.config/docslink/config.json, else a config.json inside an installed skill
 	// folder (only there if the owner chose `install-skill --zip … --with-token`).
 	for (const file of [CONFIG_FILE, ...(IN_SKILL ? [join(ROOT, "config.json")] : [])]) {
 		if (!existsSync(file)) continue;
 		try {
 			return JSON.parse(readFileSync(file, "utf8"));
 		} catch {
-			fail(`Can't read ${file}; fix or delete it and run \`doclink init\`.`);
+			fail(`Can't read ${file}; fix or delete it and run \`docslink init\`.`);
 		}
 	}
 	return {};
@@ -84,9 +84,9 @@ function saveConfig(cfg) {
 /** Where to reach the Worker: flags, then env, then the saved config. */
 function target(args) {
 	const cfg = loadConfig();
-	const url = (args.url || process.env.DOCLINK_URL || cfg.url || "").replace(/\/+$/, "");
-	const token = args.token || process.env.DOCLINK_TOKEN || cfg.token || "";
-	if (!url || !token) fail("doclink isn't set up on this machine. Run `doclink init` (or set DOCLINK_URL and DOCLINK_TOKEN).");
+	const url = (args.url || process.env.DOCSLINK_URL || cfg.url || "").replace(/\/+$/, "");
+	const token = args.token || process.env.DOCSLINK_TOKEN || cfg.token || "";
+	if (!url || !token) fail("docslink isn't set up on this machine. Run `docslink init` (or set DOCSLINK_URL and DOCSLINK_TOKEN).");
 	return { url, token, cfg };
 }
 
@@ -96,7 +96,7 @@ async function call(t, method, path, body, headers = {}) {
 		res = await fetch(`${t.url}${path}`, {
 			method,
 			body,
-			headers: { Authorization: `Bearer ${t.token}`, "User-Agent": `doclink-cli/${VERSION}`, ...headers },
+			headers: { Authorization: `Bearer ${t.token}`, "User-Agent": `docslink-cli/${VERSION}`, ...headers },
 		});
 	} catch (err) {
 		fail(`Can't reach ${t.url} (${err.cause?.code || err.message}).`);
@@ -110,7 +110,7 @@ async function call(t, method, path, body, headers = {}) {
 		data = text;
 	}
 	if (res.status === 404 && path.startsWith("/api/") && data?.error === "Not found" && method === "GET" && !path.includes("/links/"))
-		fail(`${t.url} refused the token (or isn't a doclink Worker). Check DOCLINK_TOKEN / run \`doclink init\`.`);
+		fail(`${t.url} refused the token (or isn't a docslink Worker). Check DOCSLINK_TOKEN / run \`docslink init\`.`);
 	if (!res.ok) fail(`${method} ${path} → ${res.status}: ${data?.error || text.slice(0, 300)}`);
 	return data;
 }
@@ -181,7 +181,7 @@ const out = (args, data, human) => {
 
 // ── wrangler ─────────────────────────────────────────────────────────────────
 
-/** The local wrangler when doclink was installed with npm; otherwise (an
+/** The local wrangler when docslink was installed with npm; otherwise (an
  * installed skill) wrangler 4 fetched by npx. */
 function wranglerCommand() {
 	try {
@@ -216,7 +216,7 @@ function wrangler(argv, { input, quiet = false, allowFail = false } = {}) {
 			if (!quiet) process.stderr.write(d);
 		});
 		if (input !== undefined) child.stdin.end(input);
-		// Stopping doclink stops wrangler too (otherwise `doclink dev` leaves it running).
+		// Stopping docslink stops wrangler too (otherwise `docslink dev` leaves it running).
 		const stop = (sig) => {
 			child.kill(sig);
 			process.exit(130);
@@ -252,7 +252,7 @@ function writeWranglerConfig(cfg, { local = false } = {}) {
 		triggers: { crons: ["*/10 * * * *"] },
 		observability: { logs: { enabled: true } },
 	};
-	// Cloudflare Email Routing, only once chosen with `doclink email` (locally always, to try it).
+	// Cloudflare Email Routing, only once chosen with `docslink email` (locally always, to try it).
 	if (cfg.emailProvider === "cloudflare" || local) conf.send_email = [{ name: "EMAIL" }];
 	if (cfg.domain && !local) conf.routes = [{ pattern: cfg.domain, custom_domain: true }];
 	mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
@@ -308,8 +308,8 @@ async function cmdDoctor(args) {
 		email: who.email,
 		accounts: who.accounts,
 		accountId: cfg.accountId || process.env.CLOUDFLARE_ACCOUNT_ID || null,
-		configured: !!(cfg.url && cfg.token) || !!(process.env.DOCLINK_URL && process.env.DOCLINK_TOKEN),
-		url: process.env.DOCLINK_URL || cfg.url || null,
+		configured: !!(cfg.url && cfg.token) || !!(process.env.DOCSLINK_URL && process.env.DOCSLINK_TOKEN),
+		url: process.env.DOCSLINK_URL || cfg.url || null,
 		domain: cfg.domain || null,
 		reachable: null,
 	};
@@ -333,7 +333,7 @@ async function cmdDoctor(args) {
 			`wrangler    ${report.wrangler}`,
 			`Cloudflare  ${who.loggedIn ? `logged in${who.email ? ` as ${who.email}` : ""}` : "not logged in"}`,
 			...(who.accounts.length ? [`Accounts    ${who.accounts.map((a) => `${a.name} (${a.id})`).join(", ")}`] : []),
-			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `doclink init`"}`,
+			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `docslink init`"}`,
 			...(report.alerts ? [`Alerts      ${report.alerts.to.length && report.alerts.on !== "off" ? `${report.alerts.on} → ${report.alerts.to.join(", ")}` : "none set"}; email ${report.alerts.emailReady ? "ready" : `not ready (${report.alerts.emailIssue})`}`] : []),
 			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : "NOT on Cloudflare DNS"}`] : []),
 			...(report.domainCheck?.mailElsewhere ? [`Mail        ${report.domainCheck.apex} already receives email (${report.domainCheck.mx[0]}): send alerts with Resend, not Cloudflare Email Routing`] : []),
@@ -343,7 +343,7 @@ async function cmdDoctor(args) {
 
 async function cmdInit(args) {
 	const cfg = loadConfig();
-	cfg.worker = args.name || cfg.worker || "doclink";
+	cfg.worker = args.name || cfg.worker || "docslink";
 	cfg.bucket = args.bucket || cfg.bucket || `${cfg.worker}-files`;
 	cfg.database = args.database || cfg.database || `${cfg.worker}-views`;
 	if (args.domain !== undefined) cfg.domain = args.domain === false ? undefined : String(args.domain).replace(/^https?:\/\//, "").replace(/\/.*$/, "");
@@ -364,14 +364,14 @@ async function cmdInit(args) {
 			fail(
 				`${zone.apex || cfg.domain} doesn't use Cloudflare for DNS${zone.ns.length ? ` (its nameservers: ${zone.ns.join(", ")})` : ""}, so Cloudflare can't create ${cfg.domain}.\n` +
 					`Either add ${zone.apex || "the domain"} to Cloudflare (dash.cloudflare.com → Add a domain, then change the nameservers at your registrar; free) and run init again,\n` +
-					"or run `doclink init --no-domain` to use a free workers.dev address.",
+					"or run `docslink init --no-domain` to use a free workers.dev address.",
 			);
 	}
 	// Keep the choices (once the domain is known to work), so running init again
 	// after a later problem needs no flags.
 	saveConfig(cfg);
 
-	console.log(`\nSetting up doclink on your Cloudflare account:\n  Worker   ${cfg.worker}\n  R2       ${cfg.bucket}\n  D1       ${cfg.database}\n  Domain   ${cfg.domain || "(workers.dev)"}\n`);
+	console.log(`\nSetting up docslink on your Cloudflare account:\n  Worker   ${cfg.worker}\n  R2       ${cfg.bucket}\n  D1       ${cfg.database}\n  Domain   ${cfg.domain || "(workers.dev)"}\n`);
 
 	step("Checking your Cloudflare login");
 	let who = await whoami();
@@ -379,7 +379,7 @@ async function cmdInit(args) {
 		console.log("Not logged in. Opening Cloudflare's login page in your browser: click Allow there.");
 		await wrangler(["login"]);
 		who = await whoami();
-		if (!who.loggedIn) fail("The Cloudflare login didn't finish. Run `doclink init` again and click Allow on the page that opens.");
+		if (!who.loggedIn) fail("The Cloudflare login didn't finish. Run `docslink init` again and click Allow on the page that opens.");
 	}
 	console.log(`Logged in${who.email ? ` as ${who.email}` : ""}.`);
 	if (!cfg.accountId) {
@@ -397,7 +397,7 @@ async function cmdInit(args) {
 	if (r2.code === 0) console.log("Created.");
 	else if (/already exists|already own/i.test(r2.all)) console.log("Already there; using it.");
 	else if (/enable R2|R2 has not been enabled|10042/i.test(r2.all))
-		fail("R2 (file storage) isn't switched on for this account yet. Open dash.cloudflare.com → R2 Object Storage → Get started / Purchase R2 once. Cloudflare may ask for a payment method; the free tier (10 GB) costs nothing. Then run `doclink init` again.");
+		fail("R2 (file storage) isn't switched on for this account yet. Open dash.cloudflare.com → R2 Object Storage → Get started / Purchase R2 once. Cloudflare may ask for a payment method; the free tier (10 GB) costs nothing. Then run `docslink init` again.");
 	else fail(`Couldn't create the R2 bucket:\n${r2.all.trim().slice(-600)}`);
 
 	step(`Creating D1 database ${cfg.database}`);
@@ -423,19 +423,19 @@ async function cmdInit(args) {
 	if (dep.code !== 0) {
 		if (/workers\.dev subdomain|register a workers\.dev|onboard/i.test(dep.all))
 			fail(
-				"This Cloudflare account has no workers.dev address yet. Open dash.cloudflare.com → Workers & Pages once (Cloudflare asks you to pick a subdomain, e.g. acme.workers.dev), then run `doclink init` again. Or use your own domain: `doclink init --domain docs.yourdomain.com`.",
+				"This Cloudflare account has no workers.dev address yet. Open dash.cloudflare.com → Workers & Pages once (Cloudflare asks you to pick a subdomain, e.g. acme.workers.dev), then run `docslink init` again. Or use your own domain: `docslink init --domain docs.yourdomain.com`.",
 			);
 		if (/custom domain|zone|hostname/i.test(dep.all) && cfg.domain)
-			fail(`Cloudflare couldn't put the Worker on ${cfg.domain}. Check the domain is in this Cloudflare account (dash.cloudflare.com → Websites) and that nothing else already uses ${cfg.domain} (an existing DNS record must be removed first). Then run \`doclink init\` again.\n${dep.all.trim().slice(-400)}`);
+			fail(`Cloudflare couldn't put the Worker on ${cfg.domain}. Check the domain is in this Cloudflare account (dash.cloudflare.com → Websites) and that nothing else already uses ${cfg.domain} (an existing DNS record must be removed first). Then run \`docslink init\` again.\n${dep.all.trim().slice(-400)}`);
 		fail(`Deploying failed:\n${dep.all.trim().slice(-800)}`);
 	}
 	const devUrl = dep.all.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i)?.[0];
 	cfg.url = cfg.domain ? `https://${cfg.domain}` : devUrl || cfg.url;
-	if (!cfg.url) fail("Deployed, but couldn't see the Worker's address in wrangler's output. Run `doclink init --domain <host>` or set DOCLINK_URL.");
+	if (!cfg.url) fail("Deployed, but couldn't see the Worker's address in wrangler's output. Run `docslink init --domain <host>` or set DOCSLINK_URL.");
 
-	step("Setting the owner token (DOCLINK_TOKEN)");
+	step("Setting the owner token (DOCSLINK_TOKEN)");
 	if (!cfg.token || args["new-token"]) cfg.token = randomBytes(24).toString("base64url");
-	await wrangler(["secret", "put", "DOCLINK_TOKEN", "-c", conf], { input: cfg.token, quiet: true });
+	await wrangler(["secret", "put", "DOCSLINK_TOKEN", "-c", conf], { input: cfg.token, quiet: true });
 	saveConfig(cfg);
 	console.log(`Saved to ${CONFIG_FILE} (readable only by you).`);
 
@@ -449,10 +449,10 @@ async function cmdInit(args) {
 		if (!okay) await new Promise((r) => setTimeout(r, 5000));
 	}
 	if (okay) console.log("The Worker answers.");
-	else console.log(`The Worker didn't answer yet; a new workers.dev address or custom domain can take a minute or two. Try \`doclink links\` shortly.`);
+	else console.log(`The Worker didn't answer yet; a new workers.dev address or custom domain can take a minute or two. Try \`docslink links\` shortly.`);
 
 	if (okay) await fetch(`${cfg.url}/api/settings`, { method: "PUT", headers: { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ publicUrl: cfg.url }) }).catch(() => {});
-	console.log(`\ndoclink is live at ${cfg.url}\n\nDashboard:      doclink dashboard   (${cfg.url}/dashboard)\nShare a file:   doclink share deck.pdf --title "Our deck" [--for "Jane, Acme; Raj, Beta"]\nEmail alerts:   doclink email --provider cloudflare --from alerts@${cfg.domain ? cfg.domain.split(".").slice(-2).join(".") : "yourdomain.com"}\n                doclink alerts --to you@yourdomain.com\n`);
+	console.log(`\ndocslink is live at ${cfg.url}\n\nDashboard:      docslink dashboard   (${cfg.url}/dashboard)\nShare a file:   docslink share deck.pdf --title "Our deck" [--for "Jane, Acme; Raj, Beta"]\nEmail alerts:   docslink email --provider cloudflare --from alerts@${cfg.domain ? cfg.domain.split(".").slice(-2).join(".") : "yourdomain.com"}\n                docslink alerts --to you@yourdomain.com\n`);
 }
 
 function step(s) {
@@ -461,7 +461,7 @@ function step(s) {
 
 async function cmdDeploy() {
 	const cfg = loadConfig();
-	if (!cfg.databaseId) fail("Run `doclink init` first.");
+	if (!cfg.databaseId) fail("Run `docslink init` first.");
 	const conf = writeWranglerConfig(cfg);
 	await wrangler(["d1", "migrations", "apply", cfg.database, "--remote", "-c", conf], { input: "y\n" });
 	await wrangler(["deploy", "-c", conf]);
@@ -469,11 +469,11 @@ async function cmdDeploy() {
 
 async function cmdShare(args) {
 	const file = args._[0];
-	if (!file) fail("Usage: doclink share <file.pdf|file.mp4> [--title \"…\"] [--slug name] [--no-download]");
+	if (!file) fail("Usage: docslink share <file.pdf|file.mp4> [--title \"…\"] [--slug name] [--no-download]");
 	const path = resolve(file);
 	if (!existsSync(path) || !statSync(path).isFile()) fail(`No such file: ${file}`);
 	const ext = extname(path).toLowerCase();
-	if (!TYPES[ext]) fail(`doclink shares ${Object.keys(TYPES).join(", ")} files; ${basename(path)} is not one.`);
+	if (!TYPES[ext]) fail(`docslink shares ${Object.keys(TYPES).join(", ")} files; ${basename(path)} is not one.`);
 	const t = target(args);
 	const size = statSync(path).size;
 	const hash = await md5(path);
@@ -490,7 +490,7 @@ async function cmdShare(args) {
 		await call(t, "PUT", `/api/files/${name}`, readFileSync(path), { "Content-Type": TYPES[ext] });
 	} else {
 		const cfg = loadConfig();
-		if (!cfg.bucket) fail(`${basename(path)} is over 95 MB, which needs wrangler and \`doclink init\` on this machine.`);
+		if (!cfg.bucket) fail(`${basename(path)} is over 95 MB, which needs wrangler and \`docslink init\` on this machine.`);
 		log(args, `Uploading ${basename(path)} (${(size / 1048576).toFixed(1)} MB) straight to R2 with wrangler…`);
 		mkdirSync(CONFIG_DIR, { recursive: true });
 		await wrangler(["r2", "object", "put", `${cfg.bucket}/files/${name}`, "--file", path, "--content-type", TYPES[ext], "--remote"], { quiet: !!args.json });
@@ -518,7 +518,7 @@ async function cmdShare(args) {
 			if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(slug)) fail("--slug must be 3-80 lower-case letters, digits or '-'.");
 			const res = await fetch(`${t.url}/api/links/${slug}`, { headers: { Authorization: `Bearer ${t.token}` } }).catch(() => null);
 			if (res?.ok) prior = await res.json();
-			else if (!args.create) fail(`There's no link "${slug}" to update (see \`doclink links\`). Add --create to make a new link with that name.`);
+			else if (!args.create) fail(`There's no link "${slug}" to update (see \`docslink links\`). Add --create to make a new link with that name.`);
 			replaced = !!prior;
 		} else
 			// Personal links never carry the person's name: a forwarded link shouldn't
@@ -564,7 +564,7 @@ async function cmdLinks(args) {
 					["Kind", (l) => l.kind],
 					["Created", (l) => when(l.created)],
 				])
-			: "No links yet. Share one with `doclink share <file>`.",
+			: "No links yet. Share one with `docslink share <file>`.",
 	);
 }
 
@@ -631,7 +631,7 @@ async function cmdVisits(args) {
 
 async function cmdUnshare(args) {
 	const slug = args._[0];
-	if (!slug) fail("Usage: doclink unshare <slug>");
+	if (!slug) fail("Usage: docslink unshare <slug>");
 	const t = target(args);
 	await call(t, "DELETE", `/api/links/${slug}`);
 	out(args, { slug, deleted: true }, () => `Link ${t.url}/${slug} is off. (Its file and its view history are kept.)`);
@@ -672,15 +672,15 @@ async function cmdWatch(args) {
 
 function runHook(cmd, visit) {
 	return new Promise((ok) => {
-		const child = spawn(cmd, { shell: true, stdio: ["pipe", "inherit", "inherit"], env: { ...process.env, DOCLINK_VISIT: JSON.stringify(visit) } });
+		const child = spawn(cmd, { shell: true, stdio: ["pipe", "inherit", "inherit"], env: { ...process.env, DOCSLINK_VISIT: JSON.stringify(visit) } });
 		child.stdin.end(JSON.stringify(visit));
 		child.on("close", ok);
 		child.on("error", ok);
 	});
 }
 
-/** Who gets alerts and when: `doclink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--common|--no-common]`,
- * `doclink alerts test [--to x]`, `doclink alerts run`. */
+/** Who gets alerts and when: `docslink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--common|--no-common]`,
+ * `docslink alerts test [--to x]`, `docslink alerts run`. */
 async function cmdAlerts(args) {
 	const t = target(args);
 	const sub = args._[0];
@@ -709,9 +709,9 @@ async function cmdAlerts(args) {
 	out(args, s, () =>
 		[
 			`Alerts      ${s.alerts.on === "off" ? "off" : s.alerts.on === "opened" ? "as soon as a link is opened" : `when a visit finishes (${s.alerts.idleMinutes} quiet min)`}`,
-			`To          ${s.alerts.to.join(", ") || "(nobody yet: doclink alerts --to you@example.com)"}`,
+			`To          ${s.alerts.to.join(", ") || "(nobody yet: docslink alerts --to you@example.com)"}`,
 			`Common      ${s.alerts.includeCommon ? "included" : "personal links only"}`,
-			`Email       ${s.email.provider === "none" ? "not set up: doclink email --provider cloudflare|resend --from …" : `${s.email.provider}${s.email.from ? `, from ${s.email.from}` : ""}`}`,
+			`Email       ${s.email.provider === "none" ? "not set up: docslink email --provider cloudflare|resend --from …" : `${s.email.provider}${s.email.from ? `, from ${s.email.from}` : ""}`}`,
 			`Status      ${s.emailStatus.reason}`,
 		].join("\n"),
 	);
@@ -742,11 +742,11 @@ function askHidden(prompt) {
 }
 
 /** How alert emails are sent:
- *   doclink email --provider cloudflare --from alerts@acme.com   (Cloudflare Email Routing: free, domain on Cloudflare)
- *   doclink email --provider resend --from alerts@acme.com [--key re_…]   (key also read from RESEND_API_KEY or stdin) */
+ *   docslink email --provider cloudflare --from alerts@acme.com   (Cloudflare Email Routing: free, domain on Cloudflare)
+ *   docslink email --provider resend --from alerts@acme.com [--key re_…]   (key also read from RESEND_API_KEY or stdin) */
 async function cmdEmail(args) {
 	const provider = String(args.provider || "");
-	if (!["cloudflare", "resend", "none"].includes(provider)) fail("Usage: doclink email --provider cloudflare|resend|none --from alerts@yourdomain.com");
+	if (!["cloudflare", "resend", "none"].includes(provider)) fail("Usage: docslink email --provider cloudflare|resend|none --from alerts@yourdomain.com");
 	const t = target(args);
 	const cfg = loadConfig();
 	const from = args.from ? String(args.from) : undefined;
@@ -755,11 +755,11 @@ async function cmdEmail(args) {
 		const zone = await cloudflareZone(((from || "").match(/@([^>\s]+)/)?.[1] || "").toLowerCase());
 		if (zone.mailElsewhere)
 			fail(
-				`${zone.apex} already receives email (${zone.mx[0]}). Turning on Cloudflare Email Routing would replace those mail records and stop that mail. Use Resend instead: doclink email --provider resend --from ${from}  (or add --force if you're sure).`,
+				`${zone.apex} already receives email (${zone.mx[0]}). Turning on Cloudflare Email Routing would replace those mail records and stop that mail. Use Resend instead: docslink email --provider resend --from ${from}  (or add --force if you're sure).`,
 			);
 	}
 	if (provider === "cloudflare" || (cfg.emailProvider === "cloudflare" && provider !== "cloudflare")) {
-		if (!cfg.databaseId) fail("Changing the email binding needs this machine's `doclink init` (it redeploys the Worker).");
+		if (!cfg.databaseId) fail("Changing the email binding needs this machine's `docslink init` (it redeploys the Worker).");
 		cfg.emailProvider = provider === "cloudflare" ? "cloudflare" : undefined;
 		saveConfig(cfg);
 		step(provider === "cloudflare" ? "Adding Cloudflare email sending to the Worker" : "Removing Cloudflare email sending");
@@ -770,7 +770,7 @@ async function cmdEmail(args) {
 		if (!key && !process.stdin.isTTY) key = readFileSync(0, "utf8").trim();
 		if (!key && process.stdin.isTTY) key = await askHidden("Paste your Resend API key (it won't be shown): ");
 		if (key) {
-			if (!cfg.databaseId) fail("Setting the Resend key needs this machine's `doclink init`. Or add RESEND_API_KEY as a Worker secret in the Cloudflare dashboard.");
+			if (!cfg.databaseId) fail("Setting the Resend key needs this machine's `docslink init`. Or add RESEND_API_KEY as a Worker secret in the Cloudflare dashboard.");
 			step("Saving the Resend key as a Worker secret (RESEND_API_KEY)");
 			await wrangler(["secret", "put", "RESEND_API_KEY", "-c", writeWranglerConfig(cfg)], { input: key, quiet: true });
 		}
@@ -786,10 +786,10 @@ async function cmdEmail(args) {
 						"Cloudflare needs two things once (in the dashboard, dash.cloudflare.com):",
 						`  1. Email Routing switched on for ${sender.split("@")[1] || "your domain"}: Websites → the domain → Email → Email Routing → Enable.`,
 						"  2. Each alert address added under Email Routing → Destination addresses; Cloudflare emails it a link to click.",
-						"Then: doclink alerts --to you@yourdomain.com && doclink alerts test",
+						"Then: docslink alerts --to you@yourdomain.com && docslink alerts test",
 					]
 				: provider === "resend"
-					? ["", "In Resend, verify the sending domain (resend.com/domains), or use onboarding@resend.dev to send only to your own Resend email.", "Then: doclink alerts --to you@yourdomain.com && doclink alerts test"]
+					? ["", "In Resend, verify the sending domain (resend.com/domains), or use onboarding@resend.dev to send only to your own Resend email.", "Then: docslink alerts --to you@yourdomain.com && docslink alerts test"]
 					: []),
 		].join("\n"),
 	);
@@ -811,33 +811,33 @@ function cmdToken(args) {
 
 function cmdConfig(args) {
 	const cfg = loadConfig();
-	const url = args.url || process.env.DOCLINK_URL || cfg.url;
-	const info = { url: url || null, worker: cfg.worker || null, bucket: cfg.bucket || null, database: cfg.database || null, domain: cfg.domain || null, token: process.env.DOCLINK_TOKEN || cfg.token ? "set" : "missing", configFile: CONFIG_FILE };
+	const url = args.url || process.env.DOCSLINK_URL || cfg.url;
+	const info = { url: url || null, worker: cfg.worker || null, bucket: cfg.bucket || null, database: cfg.database || null, domain: cfg.domain || null, token: process.env.DOCSLINK_TOKEN || cfg.token ? "set" : "missing", configFile: CONFIG_FILE };
 	out(args, info, () => Object.entries(info).map(([k, v]) => `${k.padEnd(11)}${v ?? "–"}`).join("\n"));
 }
 
 async function cmdDev(args) {
 	// Runs the Worker locally (wrangler dev) with local R2 and D1 under the config
-	// folder. Point the CLI at it with DOCLINK_URL=http://localhost:8787 DOCLINK_TOKEN=dev.
+	// folder. Point the CLI at it with DOCSLINK_URL=http://localhost:8787 DOCSLINK_TOKEN=dev.
 	const port = String(args.port || 8787);
 	const token = String(args["dev-token"] || "dev-token-change-me");
-	const cfg = { worker: "doclink-dev", bucket: "doclink-files", database: "doclink-views", siteName: "Shared document" };
+	const cfg = { worker: "docslink-dev", bucket: "docslink-files", database: "docslink-views", siteName: "Shared document" };
 	const conf = writeWranglerConfig(cfg, { local: true });
 	const state = resolve(args.persist || join(CONFIG_DIR, "dev-state"));
 	await wrangler(["d1", "migrations", "apply", cfg.database, "--local", "--persist-to", state, "-c", conf], { input: "y\n", quiet: true });
-	console.log(`Local doclink on http://localhost:${port}  (DOCLINK_URL=http://localhost:${port} DOCLINK_TOKEN=${token})`);
-	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCLINK_TOKEN:${token}`, "--test-scheduled"]);
+	console.log(`Local docslink on http://localhost:${port}  (DOCSLINK_URL=http://localhost:${port} DOCSLINK_TOKEN=${token})`);
+	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCSLINK_TOKEN:${token}`, "--test-scheduled"]);
 }
 
 async function cmdInstallSkill(args) {
-	const src = join(ROOT, "skills/doclink");
-	if (!existsSync(join(src, "SKILL.md"))) fail("Run this from the doclink package (skills/doclink is missing).");
+	const src = join(ROOT, "skills/docslink");
+	if (!existsSync(join(src, "SKILL.md"))) fail("Run this from the docslink package (skills/docslink is missing).");
 	const build = (dest, withToken) => {
 		rmSync(dest, { recursive: true, force: true });
 		mkdirSync(join(dest, "scripts"), { recursive: true });
 		copyFileSync(join(src, "SKILL.md"), join(dest, "SKILL.md"));
-		copyFileSync(fileURLToPath(import.meta.url), join(dest, "scripts/doclink.mjs"));
-		chmodSync(join(dest, "scripts/doclink.mjs"), 0o755);
+		copyFileSync(fileURLToPath(import.meta.url), join(dest, "scripts/docslink.mjs"));
+		chmodSync(join(dest, "scripts/docslink.mjs"), 0o755);
 		// The Worker itself, so the agent can run `init` and `deploy` from the skill.
 		for (const dir of ["src", "public", "migrations"]) cpSync(join(ROOT, dir), join(dest, dir), { recursive: true });
 		copyFileSync(join(ROOT, "package.json"), join(dest, "package.json"));
@@ -848,13 +848,13 @@ async function cmdInstallSkill(args) {
 	};
 	const done = [];
 	if (args.zip) {
-		const zipPath = resolve(String(args.zip === true ? "doclink-skill.zip" : args.zip));
+		const zipPath = resolve(String(args.zip === true ? "docslink-skill.zip" : args.zip));
 		const tmp = join(CONFIG_DIR, "skill-build");
-		build(join(tmp, "doclink"), !!args["with-token"]);
+		build(join(tmp, "docslink"), !!args["with-token"]);
 		rmSync(zipPath, { force: true });
 		await new Promise((ok, bad) => {
-			const z = spawn("zip", ["-qr", zipPath, "doclink"], { cwd: tmp, stdio: "inherit" });
-			z.on("error", () => bad(new UserError("`zip` isn't installed; zip the folder " + join(tmp, "doclink") + " yourself.")));
+			const z = spawn("zip", ["-qr", zipPath, "docslink"], { cwd: tmp, stdio: "inherit" });
+			z.on("error", () => bad(new UserError("`zip` isn't installed; zip the folder " + join(tmp, "docslink") + " yourself.")));
 			z.on("close", (c) => (c === 0 ? ok() : bad(new UserError(`zip failed (${c})`))));
 		});
 		rmSync(tmp, { recursive: true, force: true });
@@ -862,55 +862,55 @@ async function cmdInstallSkill(args) {
 	}
 	const dests = [];
 	if (args.dest) dests.push(resolve(String(args.dest)));
-	if (args.claude || (!args.zip && !args.dest && !args.codex)) dests.push(join(homedir(), ".claude/skills/doclink"));
-	if (args.codex || (!args.zip && !args.dest && !args.claude && existsSync(join(homedir(), ".codex")))) dests.push(join(homedir(), ".codex/skills/doclink"));
+	if (args.claude || (!args.zip && !args.dest && !args.codex)) dests.push(join(homedir(), ".claude/skills/docslink"));
+	if (args.codex || (!args.zip && !args.dest && !args.claude && existsSync(join(homedir(), ".codex")))) dests.push(join(homedir(), ".codex/skills/docslink"));
 	for (const d of dests) {
 		build(d, false);
 		done.push(d);
 	}
-	console.log(`Installed the doclink skill:\n  ${done.join("\n  ")}`);
+	console.log(`Installed the docslink skill:\n  ${done.join("\n  ")}`);
 }
 
-const HELP = `doclink ${VERSION}: tracked links for PDFs and videos, on your own Cloudflare account
+const HELP = `docslink ${VERSION}: tracked links for PDFs and videos, on your own Cloudflare account
 
 Setup
-  doclink doctor [--domain docs.example.com]   what setup needs / what is done (with --json for agents)
-  doclink init [--domain docs.example.com | --no-domain] [--site-name "Acme"] [--account <id>] [--name doclink] [--location wnam]
+  docslink doctor [--domain docs.example.com]   what setup needs / what is done (with --json for agents)
+  docslink init [--domain docs.example.com | --no-domain] [--site-name "Acme"] [--account <id>] [--name docslink] [--location wnam]
                logs in to Cloudflare if needed, creates the R2 bucket and D1 database,
                deploys the Worker, sets the token
-  doclink deploy                 redeploy after an update
-  doclink dev [--port 8787]      run it locally with wrangler dev
+  docslink deploy                 redeploy after an update
+  docslink dev [--port 8787]      run it locally with wrangler dev
 
 Share
-  doclink share <file> [--title "…"] [--for "Jane, Acme; Raj, Beta"] [--slug existing-link] [--no-download] [--download-name "…"] [--note "…"]
+  docslink share <file> [--title "…"] [--for "Jane, Acme; Raj, Beta"] [--slug existing-link] [--no-download] [--download-name "…"] [--note "…"]
                upload a PDF/MP4/WebM/MOV and print its link: one common link, or with --for one personal
                link per person (";"-separated). --slug of an existing link replaces its file
-  doclink links                  every link
-  doclink unshare <slug>         turn a link off
+  docslink links                  every link
+  docslink unshare <slug>         turn a link off
 
 Views
-  doclink stats                  one row per link: visits, time, pages, where
-  doclink stats <slug>           time per page and every visit of one link
-  doclink visits [--since 24h] [--slug s]   recent visits, newest first
-  doclink watch [--every 15m] [--idle 10m] [--exec "cmd"] [--once]
+  docslink stats                  one row per link: visits, time, pages, where
+  docslink stats <slug>           time per page and every visit of one link
+  docslink visits [--since 24h] [--slug s]   recent visits, newest first
+  docslink watch [--every 15m] [--idle 10m] [--exec "cmd"] [--once]
                print each visit once it has finished (poll ≥ ${MIN_POLL_MINUTES}m; --exec gets the visit as JSON on stdin)
-  doclink dashboard              open the dashboard (links, visits, share, alerts) in your browser
+  docslink dashboard              open the dashboard (links, visits, share, alerts) in your browser
 
 Email alerts
-  doclink email --provider cloudflare|resend --from alerts@yourdomain.com [--key re_…]
+  docslink email --provider cloudflare|resend --from alerts@yourdomain.com [--key re_…]
                how alert emails are sent (Cloudflare Email Routing: free, domain on Cloudflare; or Resend)
-  doclink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--no-common]
+  docslink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--no-common]
                who gets an email when a link is read (checked every 10 min)
-  doclink alerts test [--to x]   send a test email;  doclink alerts run: check now
+  docslink alerts test [--to x]   send a test email;  docslink alerts run: check now
 
 Other
-  doclink config                 where doclink points (never prints the token)
-  doclink token                  print the owner token (keep it private)
-  doclink install-skill [--claude] [--codex] [--dest dir] [--zip file.zip [--with-token]]
+  docslink config                 where docslink points (never prints the token)
+  docslink token                  print the owner token (keep it private)
+  docslink install-skill [--claude] [--codex] [--dest dir] [--zip file.zip [--with-token]]
                install the Agent Skill for Claude Code (~/.claude/skills) and Codex (~/.codex/skills),
                or zip it for upload to Claude.ai / the desktop app
 
-Every command takes --json, and --url / --token (or DOCLINK_URL / DOCLINK_TOKEN).
+Every command takes --json, and --url / --token (or DOCSLINK_URL / DOCSLINK_TOKEN).
 Config: ${CONFIG_FILE}`;
 
 const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, alerts: cmdAlerts, email: cmdEmail, "install-skill": cmdInstallSkill, doctor: cmdDoctor };
@@ -920,13 +920,13 @@ async function run() {
 	if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") return console.log(HELP);
 	if (cmd === "--version" || cmd === "-v" || cmd === "version") return console.log(VERSION);
 	const fn = COMMANDS[cmd];
-	if (!fn) fail(`Unknown command "${cmd}". Run \`doclink help\`.`);
+	if (!fn) fail(`Unknown command "${cmd}". Run \`docslink help\`.`);
 	await fn(parseArgs(rest));
 }
 
 run().catch((err) => {
 	if (err instanceof UserError) {
-		console.error(`doclink: ${err.message}`);
+		console.error(`docslink: ${err.message}`);
 		process.exit(1);
 	}
 	console.error(err);

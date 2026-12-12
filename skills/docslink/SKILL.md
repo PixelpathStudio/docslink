@@ -1,11 +1,11 @@
 ---
-name: doclink
-description: Turn a PDF or video into tracked links on the user's own domain (via their Cloudflare account), report who viewed what (time per page, how far they got, city, device), and email the user when someone reads a link. Use when the user wants to send or share a deck, proposal, report or demo video as a link, wants personal links for several people or one common link, wants to swap the file behind a link or turn one off, wants a dashboard of views, wants email alerts (who gets them, how they're sent), wants to set up or fix doclink, or asks whether/when/how long someone looked at something they shared.
+name: docslink
+description: Turn a PDF or video into tracked links on the user's own domain (via their Cloudflare account), report who viewed what (time per page, how far they got, city, device), and email the user when someone reads a link. Use when the user wants to send or share a deck, proposal, report or demo video as a link, wants personal links for several people or one common link, wants to swap the file behind a link or turn one off, wants a dashboard of views, wants email alerts (who gets them, how they're sent), wants to set up or fix docslink, or asks whether/when/how long someone looked at something they shared.
 ---
 
-# doclink: tracked document links
+# docslink: tracked document links
 
-doclink runs on the user's own Cloudflare account, on their own domain (e.g.
+docslink runs on the user's own Cloudflare account, on their own domain (e.g.
 `docs.acme.com`) or a free `*.workers.dev` address. Each link opens a viewer
 that records, without cookies or IP addresses: visits, active time per page
 (or per tenth of a video), the order pages were read in, whether they reached
@@ -23,23 +23,23 @@ you can find out by running a command.
 
 Use the first that works and keep using it:
 
-1. `doclink` on the PATH (`doclink --version`).
-2. `node <this skill's folder>/scripts/doclink.mjs`. The skill also carries the
+1. `docslink` on the PATH (`docslink --version`).
+2. `node <this skill's folder>/scripts/docslink.mjs`. The skill also carries the
    Worker's code (`src/`, `public/`, `migrations/`), so it can set up and
    deploy; wrangler comes from npx the first time.
-3. `npx doclink-cf`.
+3. `npx docslink`.
 
 Use `--json` on `share`, `links`, `stats`, `visits`, `alerts`, `doctor`,
 `config` and `unshare`, and read the result. (`init`, `deploy`, `dashboard`
 and `token` print plain text.) On failure every command exits 1 and prints
-one plain-language line on stderr starting `doclink:`; it says what's wrong
+one plain-language line on stderr starting `docslink:`; it says what's wrong
 and usually what to do. Read it and act on it, or explain it to the user.
 
 ## 1. Is it set up?
 
-Quick check: `doclink config --json`. If `url` is set and `token` is `"set"`,
+Quick check: `docslink config --json`. If `url` is set and `token` is `"set"`,
 go ahead (step 3). If a command then fails to reach the Worker, or `url` is
-null, run `doclink doctor --json` (slower: it asks Cloudflare who is logged in)
+null, run `docslink doctor --json` (slower: it asks Cloudflare who is logged in)
 and set up (step 2): tell the user in one line that it isn't set up yet and
 that you'll do it together.
 
@@ -47,7 +47,7 @@ that you'll do it together.
 computer) you can't set up: there's no browser for Cloudflare's login and
 nothing is kept between chats. Tell the user to set up once on their computer
 (in Claude Code, Codex or a terminal), then run
-`doclink install-skill --zip doclink.zip --with-token` and upload that zip as
+`docslink install-skill --zip docslink.zip --with-token` and upload that zip as
 the skill. It carries their key, so it must stay private. Files the user
 attaches are under `/mnt/user-data/uploads/`. If the sandbox can't reach their
 domain, ask them to allow it under code execution → allowed domains, or
@@ -63,7 +63,7 @@ nodejs.org and stop.
 1. **Where should links live?**
    - *Our own domain* (recommended if they have one): links like
      `https://docs.acme.com/…`. Ask for the address; suggest `docs.<their domain>`.
-   - *A free address now*: `https://doclink.<name>.workers.dev/…`; they can add
+   - *A free address now*: `https://docslink.<name>.workers.dev/…`; they can add
      a domain later.
 2. **Cloudflare account:** "Do you have a Cloudflare account?" Options: yes /
    no (they create one, free, at dash.cloudflare.com/sign-up, then come back).
@@ -81,7 +81,7 @@ nodejs.org and stop.
 
 **Then:**
 
-- For a domain, check it first: `doclink doctor --domain docs.acme.com --json`.
+- For a domain, check it first: `docslink doctor --domain docs.acme.com --json`.
   If `domainCheck.onCloudflare` is false, the domain's DNS isn't on Cloudflare,
   so Cloudflare can't create the address. Explain that in one or two plain
   sentences and ask: *move the domain's DNS to Cloudflare* or *use the free
@@ -98,14 +98,14 @@ nodejs.org and stop.
      `onCloudflare` is true, then run init.
 - Note `domainCheck.mailElsewhere`: true means the domain already receives
   email (e.g. Google Workspace), which matters for alerts (step 5).
-- Run `doclink init [--domain docs.acme.com] [--site-name "Acme"] [--account <id>]`. Give it a long
+- Run `docslink init [--domain docs.acme.com] [--site-name "Acme"] [--account <id>]`. Give it a long
   timeout (several minutes) and run it where the user's browser can open: if
   they aren't logged in to Cloudflare, it opens Cloudflare's login page. Tell
   them before you run it: "A Cloudflare page will open; click **Allow**." It
   then creates the storage, deploys, creates the address and HTTPS
   certificate, and saves the address and a private key on this computer.
 - If it stops with a message, explain it simply, get what's needed, and run
-  `doclink init` again. It's safe to re-run and remembers the domain, account
+  `docslink init` again. It's safe to re-run and remembers the domain, account
   and name from the last run. Usual ones:
   - *R2 isn't switched on*: the user opens R2 once in the dashboard (Cloudflare
     may ask for a card; the free tier costs nothing).
@@ -116,9 +116,9 @@ nodejs.org and stop.
   - *Couldn't put the Worker on the domain*: the domain is in another
     Cloudflare account, or a DNS record already uses that name (they remove it).
 - A new custom domain can take a few minutes before it answers. Check with
-  `doclink doctor --json` until `reachable` is true.
+  `docslink doctor --json` until `reachable` is true.
 - If they want alerts, set them up (step 5) right after `init`.
-- Finish with: the dashboard address (`<url>/dashboard`; `doclink dashboard`
+- Finish with: the dashboard address (`<url>/dashboard`; `docslink dashboard`
   opens it signed in) and an offer to share their first document.
 
 Never run `init`, `deploy` or `unshare` unless the user asked for setup or
@@ -143,20 +143,20 @@ Then:
 
 ```bash
 # personal links, one per person
-doclink share "/path/Deck.pdf" --title "Acme proposal" --for "Jane Doe, Acme; Raj Patel, Beta" --json
+docslink share "/path/Deck.pdf" --title "Acme proposal" --for "Jane Doe, Acme; Raj Patel, Beta" --json
 # one common link
-doclink share "/path/Deck.pdf" --title "Acme proposal" --json
+docslink share "/path/Deck.pdf" --title "Acme proposal" --json
 ```
 
 - Supported: `.pdf`, `.mp4`, `.m4v`, `.webm`, `.mov`. Files over 95 MB need the
-  Cloudflare login on this machine (`doclink init` gives it).
+  Cloudflare login on this machine (`docslink init` gives it).
 - The file uploads once however many links you make.
 - `share --json` prints an **array** (one item per person) with `--for`, and
   a single **object** without it. Fields: `url`, `slug`, `title`, `recipient`,
   `file`, `kind`, `replaced`.
 - To put a new version behind a link already sent: find the link with
-  `doclink links --json` (match title and `recipient`), then
-  `doclink share new.pdf --slug <its slug> --json`. Same URL, new file within
+  `docslink links --json` (match title and `recipient`), then
+  `docslink share new.pdf --slug <its slug> --json`. Same URL, new file within
   a minute; who it's for, the title, download and note are kept unless you
   pass new ones; check `replaced` is true. The person needs no new message
   unless the user wants to tell them. A slug that doesn't exist is an error.
@@ -169,10 +169,10 @@ invent a URL; only use the ones in the JSON.
 ## 4. Who viewed what
 
 ```bash
-doclink stats --json                 # one row per link: visits, active_seconds, pages_seen/total_pages, completed (count), downloads (count), where, recipient
-doclink stats <slug> --json          # { link, pages: [{page, seconds, views}], visits: [...] }
-doclink visits --since 24h --json    # recent visits across all links
-doclink links --json                 # every link, who it's for, URL
+docslink stats --json                 # one row per link: visits, active_seconds, pages_seen/total_pages, completed (count), downloads (count), where, recipient
+docslink stats <slug> --json          # { link, pages: [{page, seconds, views}], visits: [...] }
+docslink visits --since 24h --json    # recent visits across all links
+docslink links --json                 # every link, who it's for, URL
 ```
 
 Report like a person who sent the document wants to hear it: who opened it
@@ -195,8 +195,8 @@ in its settings. Two ways to send; pick for the user, don't ask:
   is false). Switching on Email Routing replaces the domain's mail (MX)
   records, so on a domain that uses Google Workspace, Outlook, Zoho etc. it
   would stop their email: use Resend there, and say why in one line.
-  `doclink email --provider cloudflare` refuses such a domain by itself.
-  1. `doclink email --provider cloudflare --from "<Site name> <alerts@their-domain>" --json`
+  `docslink email --provider cloudflare` refuses such a domain by itself.
+  1. `docslink email --provider cloudflare --from "<Site name> <alerts@their-domain>" --json`
      (redeploys the Worker with email sending).
   2. The user does two clicks in Cloudflare, once. Tell them exactly:
      "In dash.cloudflare.com open <domain> → Email → Email Routing → **Enable**
@@ -207,9 +207,9 @@ in its settings. Two ways to send; pick for the user, don't ask:
   Resend account (resend.com, free tier) and an API key. The key must never
   pass through the chat (not as a message, not inside a `!` command). Ask the
   user to open their own terminal and run
-  `doclink email --provider resend --from "alerts@their-domain"`; it asks for
+  `docslink email --provider resend --from "alerts@their-domain"`; it asks for
   the key without showing it. (On a Mac, alternatively: copy the key, then
-  `! pbpaste | doclink email --provider resend --from "…"`.) Without a domain
+  `! pbpaste | docslink email --provider resend --from "…"`.) Without a domain
   verified in Resend (resend.com/domains, a few DNS records), use
   `--from onboarding@resend.dev`; that only delivers to the email the Resend
   account was opened with, which is fine when alerts go only to the founder.
@@ -217,8 +217,8 @@ in its settings. Two ways to send; pick for the user, don't ask:
 Then set who gets alerts and when, and prove it works:
 
 ```bash
-doclink alerts --to "a@acme.com, b@acme.com" --on finished --json   # or --on opened / --off; --no-common for personal links only
-doclink alerts test --json      # sends a test email now
+docslink alerts --to "a@acme.com, b@acme.com" --on finished --json   # or --on opened / --off; --no-common for personal links only
+docslink alerts test --json      # sends a test email now
 ```
 
 Ask the user to confirm the test arrived (check spam).
@@ -227,23 +227,23 @@ Common links and alerts: by default common links alert too, one email per
 visit. For a common link that goes somewhere public (a LinkedIn post, a
 newsletter), say that a popular post means many emails and suggest
 `--on finished` or `--no-common` (alerts for personal links only). If `alerts test`
-fails, read its message: it says what's missing. `doclink alerts --json` and
-`doclink doctor --json` show the current state. The same settings are on the
+fails, read its message: it says what's missing. `docslink alerts --json` and
+`docslink doctor --json` show the current state. The same settings are on the
 dashboard's **Alerts** tab.
 
 ## Dashboard
 
 `<url>/dashboard` on the user's domain: every link with its views, each
 visit, sharing by drag and drop (personal or common links), and alert
-settings. `doclink dashboard` opens it in the browser already signed in. Point
+settings. `docslink dashboard` opens it in the browser already signed in. Point
 the user to it whenever they want to look for themselves.
 
 ## Other commands
 
-- `doclink unshare <slug>`: turns a link off (the file and history stay). It
+- `docslink unshare <slug>`: turns a link off (the file and history stay). It
   can't be undone in one step, so first show the user the matching link(s)
-  from `doclink links --json` (a person may have several) and confirm which.
-- `doclink watch --once --json`: finished visits not reported before (one
+  from `docslink links --json` (a person may have several) and confirm which.
+- `docslink watch --once --json`: finished visits not reported before (one
   JSON line each). Without `--once` it keeps running, so only use that in the
   background. Never poll more often than every 10 minutes (each poll reads
   the database, which has a free daily limit). Email alerts are usually the
@@ -251,8 +251,8 @@ the user to it whenever they want to look for themselves.
 
 ## Rules
 
-- Never print, log or ask for the private key (`doclink token`,
-  `DOCLINK_TOKEN`, `config.json`) or an email API key. `doclink doctor` and `doclink config` show
+- Never print, log or ask for the private key (`docslink token`,
+  `DOCSLINK_TOKEN`, `config.json`) or an email API key. `docslink doctor` and `docslink config` show
   whether it is set without showing it.
 - Only upload files the user asked you to share. Links are unlisted, not
   secret: anyone with a URL can open it.

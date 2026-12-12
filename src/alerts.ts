@@ -34,7 +34,7 @@ export interface Settings {
 	};
 	email: {
 		provider: "cloudflare" | "resend" | "none";
-		/** Sender, e.g. "doclink <alerts@acme.com>". */
+		/** Sender, e.g. "docslink <alerts@acme.com>". */
 		from: string;
 	};
 }
@@ -121,10 +121,10 @@ export function emailStatus(env: AlertEnv, s: Settings): { ready: boolean; reaso
 	if (s.email.provider === "cloudflare" && !env.EMAIL)
 		return {
 			ready: false,
-			reason: "The Worker has no email binding. Run `doclink email --provider cloudflare --from …` to add it and redeploy.",
+			reason: "The Worker has no email binding. Run `docslink email --provider cloudflare --from …` to add it and redeploy.",
 		};
 	if (s.email.provider === "resend" && !env.RESEND_API_KEY)
-		return { ready: false, reason: "RESEND_API_KEY isn't set. Run `doclink email --provider resend --from …` to add it." };
+		return { ready: false, reason: "RESEND_API_KEY isn't set. Run `docslink email --provider resend --from …` to add it." };
 	return { ready: true, reason: "Ready." };
 }
 
@@ -165,7 +165,7 @@ function encodeAddress(from: string): string {
 
 function rawMessage(from: string, to: string, subject: string, text: string, html: string): string {
 	const boundary = `b-${crypto.randomUUID()}`;
-	const domain = (from.match(/@([^>\s]+)/)?.[1] ?? "doclink.local").trim();
+	const domain = (from.match(/@([^>\s]+)/)?.[1] ?? "docslink.local").trim();
 	return [
 		`From: ${encodeAddress(from)}`,
 		`To: ${to}`,
@@ -285,7 +285,7 @@ export function visitEmail(v: AlertVisit, opened: boolean, publicUrl: string | u
 		...(pageRows.length ? ["", `Time per ${video ? "tenth" : "page"}:`, ...pageRows.map(([p, s]) => `  ${p}: ${dur(s)}`)] : []),
 		...(detailUrl ? ["", `Details: ${detailUrl}`] : []),
 		"",
-		`Location is approximate. Sent by doclink${publicUrl ? ` (${publicUrl.replace(/^https?:\/\//, "")})` : ""}.`,
+		`Location is approximate. Sent by docslink${publicUrl ? ` (${publicUrl.replace(/^https?:\/\//, "")})` : ""}.`,
 	];
 	const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f4f0;font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;color:#272727">
 <div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e6e3de;border-radius:12px;padding:24px">
@@ -369,7 +369,7 @@ export async function runAlerts(
 				.bind(v.visit, s.alerts.on, new Date(now).toISOString())
 				.run();
 			if (!claim.meta.changes) continue;
-			const mail = visitEmail(v, s.alerts.on === "opened", s.publicUrl, env.SITE_NAME || "doclink");
+			const mail = visitEmail(v, s.alerts.on === "opened", s.publicUrl, env.SITE_NAME || "docslink");
 			try {
 				// Some addresses failing still counts as sent: retrying would email the
 				// others again. Those failures are reported (alerts run / logs).
