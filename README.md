@@ -22,11 +22,11 @@ for people changing the code.
 
 1. **Install the skill first.**
    ```bash
-   npx --yes docslink@latest install-skill
+   npx --yes docslink@latest install-skill            # Claude Code
+   npx --yes docslink@latest install-skill --codex    # Codex
    ```
-   This copies the skill to `~/.claude/skills/docslink`. It also copies it to
-   `~/.codex/skills/docslink` when `~/.codex` exists. In Codex, add `--codex`
-   to be sure. The command prints each path it wrote. If your sandbox blocks
+   With no flag it copies the skill to `~/.claude/skills/docslink`, and to
+   `~/.codex/skills/docslink` too when `~/.codex` exists. The command prints each path it wrote. If your sandbox blocks
    network access or writing to the home folder, ask the user to approve
    running it outside the sandbox.
 2. **Check what setup needs.**
@@ -41,12 +41,18 @@ for people changing the code.
    Its section 2 covers setup step by step. The skill folder also carries the
    CLI, as `scripts/docslink.mjs`.
 4. **Ask the user, in one message, only what is theirs to decide.** SKILL.md
-   section 2 has the full list. In short:
-   - Their own domain (for example `docs.acme.com`, which must be on
-     Cloudflare) or a free `*.workers.dev` address. If they give a domain, run
-     `doctor --domain <domain> --json` before `init`.
-   - Whether they have a Cloudflare account, and which one if they have
-     several.
+   section 2 has the full list and the exact steps. In short:
+   - Whether they have a Cloudflare account. **If not**, send every browser
+     step in one message *before* running `init`: sign up and verify the email,
+     switch on R2 once (Cloudflare asks for a card; nothing is charged within
+     the 10 GB free tier), and pick a workers.dev subdomain. Start them on the
+     free workers.dev address.
+   - Their own domain (for example `docs.acme.com`) or a free `*.workers.dev`
+     address. For a domain, run `doctor --domain <domain> --json` first.
+     `domainCheck.dnsCase` says whether its DNS is on Cloudflare, and
+     `dnsHost` says where it is if not (GoDaddy, Namecheap, Route 53, Vercel…).
+     See [Your own domain](#your-own-domain).
+   - Which Cloudflare account, if they have several.
    - Whether they want an email when someone reads a link, and to which
      addresses.
    - The name readers see in link previews (`--site-name`).
@@ -57,6 +63,9 @@ for people changing the code.
    or show its URL, and offer to share a first file.
 
 **Never:**
+- Do the user's browser or registrar clicks, or ask for their Cloudflare
+  password, a Cloudflare API token or a registrar login. Each time you wait for
+  them, say in plain words what they're doing and why.
 - Print, paste or save the owner token. That covers `docslink token` and
   `DOCSLINK_TOKEN`, in chat, commits or any file other than
   `~/.config/docslink/config.json`.
@@ -114,15 +123,37 @@ npx docslink stats
 Run `npm i -g docslink` to type `docslink` instead of `npx docslink`.
 
 `docslink init` options:
-- `--domain docs.example.com` serves it on your own domain. The zone must be on
-  Cloudflare, and the edge cache only works on a custom domain.
+- `--domain docs.example.com` serves it on your own domain. The domain's DNS
+  must be on Cloudflare (see [Your own domain](#your-own-domain)), and the edge
+  cache only works on a custom domain.
 - `--no-domain` uses workers.dev.
 - `--site-name "Acme"` sets the name shown in link previews.
 - `--account <id>` picks the account if your login has several.
 - `--name` changes the Worker, bucket and database names.
 - `--location wnam|enam|weur|eeur|apac|oc` places the bucket near your readers.
 
-### Deploy to Cloudflare button
+## Your own domain
+
+docslink can use a free `docslink.<you>.workers.dev` address, or your own
+domain such as `docs.acme.com`. Cloudflare can put it on your domain only if
+the domain's DNS is on Cloudflare. `docslink doctor --domain docs.acme.com`
+tells you where the DNS is now.
+
+| Your situation | What to do |
+| --- | --- |
+| No Cloudflare account | Sign up (free) and verify your email, open **R2** once (it asks for a card; nothing is charged within the 10 GB free tier), open **Workers & Pages** and pick a subdomain. Then run `docslink init --no-domain`. |
+| DNS already on Cloudflare | `docslink init --domain docs.acme.com` |
+| DNS at GoDaddy, Namecheap, Route 53, Squarespace, Vercel… | **Start on workers.dev now** (recommended), then move later. Or **move the DNS to Cloudflare** (free): add the domain in Cloudflare (Free plan), check that it copied your records (especially MX and the SPF/DKIM/DMARC TXT records that keep your email working), turn off DNSSEC at your registrar, then switch the nameservers to Cloudflare's two at your registrar ([guides per registrar](https://developers.cloudflare.com/dns/nameservers/update-nameservers/)). It switches within 24 hours. Or **buy a separate cheap domain** on Cloudflare just for links, if someone else controls your main domain. |
+
+A CNAME from your current DNS host to workers.dev doesn't work: Cloudflare
+serves a Worker on a domain only when it runs that domain's DNS. The
+workarounds (partial setup, Cloudflare for SaaS) need a Business plan or a
+second domain on Cloudflare anyway.
+
+Started on workers.dev and added a domain later with `docslink init --domain …`?
+The links you already sent keep working; new ones use the domain.
+
+## Deploy to Cloudflare button
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/PixelpathStudio/docslink)
 

@@ -236,14 +236,16 @@ function wrangler(argv, { input, quiet = false, allowFail = false } = {}) {
 /** A wrangler config with absolute paths into this package, so the same install
  * works from a git clone or from the npx cache. */
 function writeWranglerConfig(cfg, { local = false } = {}) {
+	if (/\.workers\.dev/.test(cfg.url || "")) cfg.workersDevUsed = true;
 	const conf = {
 		...(existsSync(join(ROOT, "node_modules/wrangler/config-schema.json")) ? { $schema: join(ROOT, "node_modules/wrangler/config-schema.json") } : {}),
 		name: cfg.worker,
 		main: join(ROOT, "src/index.ts"),
 		compatibility_date: "2026-03-01",
 		// On your own domain the workers.dev address isn't needed, and a brand-new
-		// account would first have to pick a workers.dev subdomain.
-		workers_dev: !(cfg.domain && !local),
+		// account would first have to pick a workers.dev subdomain. But once links
+		// went out on workers.dev, keep it on so they still open after a domain is added.
+		workers_dev: local || !cfg.domain || !!cfg.workersDevUsed,
 		assets: { directory: join(ROOT, "public"), binding: "ASSETS", html_handling: "none", not_found_handling: "none" },
 		r2_buckets: [{ binding: "DOCS", bucket_name: cfg.bucket }],
 		d1_databases: [{ binding: "DB", database_name: cfg.database, database_id: local ? "local" : cfg.databaseId, migrations_dir: join(ROOT, "migrations") }],
@@ -287,11 +289,42 @@ async function cloudflareZone(host) {
 				// MX records, so a domain that already gets email elsewhere should use Resend.
 				const mx = (await dns.resolveMx(name).catch(() => [])).map((m) => m.exchange.toLowerCase());
 				const mailElsewhere = mx.length > 0 && !mx.every((m) => m.endsWith(".mx.cloudflare.net"));
-				return { apex: name, ns, onCloudflare: ns.some((n) => n.endsWith(".ns.cloudflare.com")), mx, mailElsewhere };
+				const onCloudflare = ns.some((n) => n.endsWith(".ns.cloudflare.com"));
+				return { apex: name, ns, onCloudflare, dnsCase: onCloudflare ? "cloudflare" : "elsewhere", dnsHost: onCloudflare ? "Cloudflare" : dnsHostName(ns), mx, mailElsewhere };
 			}
 		} catch {}
 	}
-	return { apex: null, ns: [], onCloudflare: false };
+	return { apex: null, ns: [], onCloudflare: false, dnsCase: "not-found", dnsHost: null };
+}
+
+/** Who runs a domain's DNS, from its nameservers (a guess; null when unknown). */
+const DNS_HOSTS = [
+	[/\.ns\.cloudflare\.com$/, "Cloudflare"],
+	[/domaincontrol\.com$/, "GoDaddy"],
+	[/registrar-servers\.com$/, "Namecheap"],
+	[/awsdns-/, "Amazon Route 53"],
+	[/googledomains\.com$/, "Google Cloud DNS or Squarespace Domains"],
+	[/vercel-dns\.com$/, "Vercel"],
+	[/nsone\.net$/, "NS1 (used by Netlify)"],
+	[/dns-parking\.com$|hostinger/, "Hostinger"],
+	[/porkbun\.com$/, "Porkbun"],
+	[/name\.com$/, "Name.com"],
+	[/ui-dns\./, "IONOS"],
+	[/gandi\.net$/, "Gandi"],
+	[/hover\.com$/, "Hover"],
+	[/dnsowl\.com$/, "NameSilo"],
+	[/dyna-ns\.net$/, "Dynadot"],
+	[/wixdns\.net$/, "Wix"],
+	[/squarespacedns\.com$/, "Squarespace"],
+	[/digitalocean\.com$/, "DigitalOcean"],
+	[/azure-dns\./, "Azure DNS"],
+	[/bluehost\.com$/, "Bluehost"],
+	[/hostgator\.com$/, "HostGator"],
+	[/zoho\.com$/, "Zoho"],
+];
+function dnsHostName(ns) {
+	for (const [re, name] of DNS_HOSTS) if (ns.some((n) => re.test(n.replace(/\.$/, "")))) return name;
+	return null;
 }
 
 /** What setup needs and what is already done, for people and agents alike. */
@@ -302,7 +335,7 @@ async function cmdDoctor(args) {
 	const who = await whoami();
 	const report = {
 		node,
-		nodeOk: Number(node.split(".")[0]) >= 20,
+		nodeOk: ((m, n, p) => m > 20 || (m === 20 && (n > 18 || (n === 18 && p >= 1))))(...node.split(".").map(Number)),
 		wrangler: w.cmd === process.execPath ? "installed" : "via npx",
 		loggedIn: who.loggedIn,
 		email: who.email,
@@ -329,13 +362,13 @@ async function cmdDoctor(args) {
 	}
 	out(args, report, () =>
 		[
-			`Node        ${node} ${report.nodeOk ? "ok" : "(needs 20+)"}`,
+			`Node        ${node} ${report.nodeOk ? "ok" : "(needs 20.18.1+)"}`,
 			`wrangler    ${report.wrangler}`,
 			`Cloudflare  ${who.loggedIn ? `logged in${who.email ? ` as ${who.email}` : ""}` : "not logged in"}`,
 			...(who.accounts.length ? [`Accounts    ${who.accounts.map((a) => `${a.name} (${a.id})`).join(", ")}`] : []),
 			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `docslink init`"}`,
 			...(report.alerts ? [`Alerts      ${report.alerts.to.length && report.alerts.on !== "off" ? `${report.alerts.on} → ${report.alerts.to.join(", ")}` : "none set"}; email ${report.alerts.emailReady ? "ready" : `not ready (${report.alerts.emailIssue})`}`] : []),
-			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : "NOT on Cloudflare DNS"}`] : []),
+			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : report.domainCheck.apex ? `DNS is at ${report.domainCheck.dnsHost ?? report.domainCheck.ns[0]}, not Cloudflare: move its nameservers to Cloudflare, or use workers.dev for now` : "not found in DNS (not registered yet, or a typo?)"}`] : []),
 			...(report.domainCheck?.mailElsewhere ? [`Mail        ${report.domainCheck.apex} already receives email (${report.domainCheck.mx[0]}): send alerts with Resend, not Cloudflare Email Routing`] : []),
 		].join("\n"),
 	);
@@ -430,6 +463,7 @@ async function cmdInit(args) {
 		fail(`Deploying failed:\n${dep.all.trim().slice(-800)}`);
 	}
 	const devUrl = dep.all.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i)?.[0];
+	if (!cfg.domain) cfg.workersDevUsed = true;
 	cfg.url = cfg.domain ? `https://${cfg.domain}` : devUrl || cfg.url;
 	if (!cfg.url) fail("Deployed, but couldn't see the Worker's address in wrangler's output. Run `docslink init --domain <host>` or set DOCSLINK_URL.");
 

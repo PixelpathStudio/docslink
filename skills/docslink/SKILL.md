@@ -55,19 +55,21 @@ point them to their dashboard.
 
 ## 2. Setup, done with the user
 
-Needs Node 20+ (`nodeOk`). If it's missing, tell the user to install Node from
+Needs Node 20.18.1 or newer (`nodeOk`). If it's missing, tell the user to install Node from
 nodejs.org and stop.
 
-**Ask, in one question set:**
+**Ask first, in one question set:**
 
-1. **Where should links live?**
-   - *Our own domain* (recommended if they have one): links like
-     `https://docs.acme.com/…`. Ask for the address; suggest `docs.<their domain>`.
-   - *A free address now*: `https://docslink.<name>.workers.dev/…`; they can add
-     a domain later.
-2. **Cloudflare account:** "Do you have a Cloudflare account?" Options: yes /
-   no (they create one, free, at dash.cloudflare.com/sign-up, then come back).
-   Skip this question if `doctor` shows `loggedIn: true`.
+1. **Cloudflare account:** "Do you have a Cloudflare account?" Options: *yes* /
+   *no, I'll make one (free)*. Skip this question if `doctor` shows
+   `loggedIn: true`.
+2. **Where should links live?**
+   - *A free address now* (recommended for a new Cloudflare account, and for any
+     domain whose DNS isn't on Cloudflare yet): links like
+     `https://docslink.<name>.workers.dev/…`. They can add their own domain
+     later, and links already sent keep working.
+   - *Our own domain*: links like `https://docs.acme.com/…`. Ask for the
+     address; suggest `docs.<their domain>`.
 3. Only if `doctor` lists more than one account: **which account** (show names).
    (If they aren't logged in yet, `init` logs in first and then stops with the
    list if there are several; ask then.)
@@ -79,42 +81,135 @@ nodejs.org and stop.
    WhatsApp card shows it), e.g. "Acme". Suggest their company name; it's
    guessed from the domain if they skip it. Pass `--site-name "Acme"`.
 
-**Then:**
+The user does every click in the browser and at their registrar themselves.
+Never ask for their Cloudflare password, a Cloudflare API token, or registrar
+login: the login is Cloudflare's own page, opened by `init`. Each time you pause
+for them, say in plain words what they're doing and why, and what happens next.
 
-- For a domain, check it first: `docslink doctor --domain docs.acme.com --json`.
-  If `domainCheck.onCloudflare` is false, the domain's DNS isn't on Cloudflare,
-  so Cloudflare can't create the address. Explain that in one or two plain
-  sentences and ask: *move the domain's DNS to Cloudflare* or *use the free
-  address now* (they can move to the domain later, but links already sent stay
-  on the free address). To move it, walk them through:
-  1. dash.cloudflare.com → **Add a domain** → enter `acme.com` → Free plan.
-     Cloudflare copies the existing DNS records; ask them to check their email
-     (MX) records are in the list.
-  2. Cloudflare shows two nameservers. At their registrar, replace the
-     nameservers with those two (GoDaddy: My Products → the domain → DNS →
-     Nameservers → Change → "I'll use my own nameservers"; Namecheap: Domain
-     List → Manage → Nameservers → Custom DNS).
-  3. It takes minutes to a few hours. Re-check with `doctor --domain` until
-     `onCloudflare` is true, then run init.
+### No Cloudflare account yet
+
+Send **all** the browser steps in **one** message before running anything, so
+`init` doesn't stop half-way. Default them to the free workers.dev address; their
+own domain can come later.
+
+> docslink runs on your own Cloudflare account. It's free for normal use. Please
+> do these in your browser, then tell me when you're done (about 5 minutes):
+>
+> 1. **Sign up** at dash.cloudflare.com/sign-up and click the link in the
+>    verification email Cloudflare sends you.
+> 2. **Switch on R2** (where your files are kept): in the dashboard open
+>    **R2 Object Storage** and finish the short sign-up. Cloudflare asks for a
+>    card. The free tier is 10 GB of files, and nothing is charged within it.
+> 3. **Pick your free address**: open **Workers & Pages**. If it asks you to
+>    choose a subdomain, pick one (e.g. `acme`). Your links will look like
+>    `docslink.acme.workers.dev`.
+> 4. *(Only if they want email alerts.)* **Make a Resend account** at
+>    resend.com (free), using the email address the alerts should go to, and
+>    create an API key there. Keep the key: you'll paste it into your terminal
+>    after setup, never into this chat. On the free workers.dev address, alerts
+>    are sent through Resend.
+>
+> When you're back, I'll run the setup. A Cloudflare page will open asking to
+> let docslink use your account: click **Allow**.
+
+If they'd rather not set up Resend now, offer *alerts later* and leave step 4
+out. Then run `docslink init --no-domain [--site-name "…"]`. If it still stops, the
+error names which step is missing (see "If it stops" below); ask for only that.
+
+**Has an account but never used R2 or Workers?** Send steps 2 and 3 above
+(and 4 for alerts on workers.dev) in the same message as your other questions.
+They're harmless if already done, and `doctor` can't see them before login.
+
+### Their own domain
+
+Check it first: `docslink doctor --domain docs.acme.com --json` and read
+`domainCheck`:
+
+- `dnsCase: "cloudflare"`: the domain's DNS is on Cloudflare. Go ahead with
+  `init --domain`. If init then says the domain isn't in this account, it's in
+  another Cloudflare account: they log in to that one, or pick it with
+  `--account`.
+- `dnsCase: "not-found"`: no DNS for that name. Probably a typo or a domain
+  they don't own yet. Ask.
+- `dnsCase: "elsewhere"`: the DNS is run by `dnsHost` (GoDaddy, Namecheap,
+  Route 53, Vercel, …; null if unknown, then name the nameservers in `ns`).
+  Cloudflare can only put docslink on a domain whose DNS it runs. Explain that
+  in one or two sentences and offer these, recommended first:
+
+  1. **Start on the free address now, move the domain later** (recommended
+     unless they need their own domain today). Nothing to change; links sent
+     now keep working after the move.
+  2. **Move the domain's DNS to Cloudflare** (free). Their website and email
+     keep working if the records are copied correctly. It takes their clicks
+     at Cloudflare and at `dnsHost`, and up to 24 hours to switch. Best when
+     they own the domain's DNS and want `docs.theirdomain.com`.
+  3. **A separate cheap domain just for links**, bought on Cloudflare
+     (dash.cloudflare.com → Domain Registration; sold at cost, and it's on
+     Cloudflare DNS from the start). Best when someone else (IT, an agency)
+     controls the main domain's DNS.
+
+  Say plainly that keeping the DNS where it is and adding a CNAME doesn't work:
+  Cloudflare puts a Worker on a domain only when the domain's DNS is on
+  Cloudflare. The ways around that (partial "CNAME setup", Cloudflare for SaaS)
+  need a Business plan or a second domain on Cloudflare anyway. Don't offer
+  them.
+
+  **To move the DNS (option 2)**, send these steps in one message:
+  > 1. At dash.cloudflare.com → **Add a domain** (or "Onboard a domain"), enter
+  >    `acme.com` (the main domain, not `docs.`) and pick the **Free** plan.
+  > 2. Cloudflare copies your current DNS records, but may miss some. Compare
+  >    its list with the one at <dnsHost>, and add anything missing, especially
+  >    **MX** and email **TXT** records (SPF, DKIM, DMARC: these keep your email
+  >    working) and your website's records (the bare domain and `www`).
+  > 3. If DNSSEC is on where the domain is registered, turn it off there first (you can turn it on
+  >    again in Cloudflare later). Otherwise the domain can stop working.
+  > 4. Cloudflare shows two nameservers (like `ada.ns.cloudflare.com`). Where
+  >    the domain is registered (often <dnsHost>), replace its nameservers
+  >    with those two:
+  >    - GoDaddy: My Products → the domain → DNS → Nameservers → Change →
+  >      "I'll use my own nameservers".
+  >    - Namecheap: Domain List → Manage → Nameservers → Custom DNS.
+  >    - Squarespace, Route 53, Vercel and others: open the domain's settings
+  >      at the company where you **registered** it (not only where the DNS is
+  >      hosted) and look for **Nameservers** → custom nameservers.
+  >    - Anywhere else: Cloudflare's list of registrar guides,
+  >      developers.cloudflare.com/dns/nameservers/update-nameservers/.
+  > 5. Tell me when you've saved it. It switches within minutes to 24 hours.
+
+  Then re-check with `doctor --domain … --json` (don't loop fast; every 10–15
+  minutes, or when they say so) until `dnsCase` is `"cloudflare"`, then run
+  `init --domain`. Until then you can set up on workers.dev so they can start
+  sharing; `init --domain` later adds the domain and keeps those links working.
+
 - Note `domainCheck.mailElsewhere`: true means the domain already receives
   email (e.g. Google Workspace), which matters for alerts (step 5).
-- Run `docslink init [--domain docs.acme.com] [--site-name "Acme"] [--account <id>]`. Give it a long
+
+### Run init
+
+- Run `docslink init [--domain docs.acme.com | --no-domain] [--site-name "Acme"] [--account <id>]`. Give it a long
   timeout (several minutes) and run it where the user's browser can open: if
-  they aren't logged in to Cloudflare, it opens Cloudflare's login page. Tell
+  they aren't logged in to Cloudflare, it opens Cloudflare's login page. If no
+  browser can open (a remote machine or a sandbox), give the user the login
+  URL that wrangler prints, or ask them to run `docslink init` in their own
+  terminal. Tell
   them before you run it: "A Cloudflare page will open; click **Allow**." It
   then creates the storage, deploys, creates the address and HTTPS
   certificate, and saves the address and a private key on this computer.
-- If it stops with a message, explain it simply, get what's needed, and run
+- **If it stops** with a message, explain it simply, get what's needed, and run
   `docslink init` again. It's safe to re-run and remembers the domain, account
   and name from the last run. Usual ones:
   - *R2 isn't switched on*: the user opens R2 once in the dashboard (Cloudflare
-    may ask for a card; the free tier costs nothing).
+    asks for a card; the free tier costs nothing).
   - *Several accounts*: ask which, re-run with `--account <id>`.
   - *No workers.dev address yet* (brand-new account, free address only): the
     user opens dash.cloudflare.com → Workers & Pages once and picks a
     subdomain.
+  - *Email not verified*: they click the link in Cloudflare's email.
   - *Couldn't put the Worker on the domain*: the domain is in another
     Cloudflare account, or a DNS record already uses that name (they remove it).
+- **Adding their domain later** (they started on workers.dev): check
+  `doctor --domain` as above, then `docslink init --domain docs.acme.com`.
+  The workers.dev links already sent keep working; new links use the domain.
 - A new custom domain can take a few minutes before it answers. Check with
   `docslink doctor --json` until `reachable` is true.
 - If they want alerts, set them up (step 5) right after `init`.
