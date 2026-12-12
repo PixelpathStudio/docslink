@@ -421,6 +421,9 @@ interface Manifest {
 	downloadName?: string;
 	created?: string;
 	note?: string;
+	/** Who a personal link was made for, e.g. "Jane Doe, Acme". Owner-only:
+	 * the viewer never shows it. Absent on a common link. */
+	recipient?: string;
 }
 
 async function readManifest(env: Env, slug: string): Promise<Manifest | null> {
@@ -487,7 +490,11 @@ async function linkStats(env: Env, includeBots: boolean): Promise<LinkStats[]> {
 		env,
 		results.map((r) => r.slug),
 	);
-	return results.map((r) => ({ ...r, title: info.get(r.slug)?.title ?? null }));
+	return results.map((r) => ({
+		...r,
+		title: info.get(r.slug)?.title ?? null,
+		recipient: info.get(r.slug)?.recipient ?? null,
+	}));
 }
 
 async function pageBreakdown(
@@ -610,6 +617,7 @@ async function visitsFeed(
 		return {
 			...v,
 			title: info.get(v.slug)?.title ?? null,
+			recipient: info.get(v.slug)?.recipient ?? null,
 			kind: info.get(v.slug)?.kind ?? null,
 			active_seconds: Math.round(v.active_seconds * 10) / 10,
 			pages_seen: Object.keys(v.pages).length,
@@ -645,6 +653,7 @@ async function listLinks(env: Env) {
 		return {
 			slug: k.slug,
 			title: m.title ?? null,
+			recipient: m.recipient ?? null,
 			kind: m.kind ?? null,
 			file: m.file ?? null,
 			created: m.created ?? k.uploaded,
@@ -712,6 +721,7 @@ async function putLink(
 		download: m.download !== false,
 		...(m.downloadName ? { downloadName: String(m.downloadName).slice(0, 200) } : {}),
 		...(m.note ? { note: String(m.note).slice(0, 500) } : {}),
+		...(m.recipient ? { recipient: String(m.recipient).slice(0, 200) } : {}),
 		created: m.created ?? new Date().toISOString(),
 	};
 	await env.DOCS.put(`links/${slug}.json`, JSON.stringify(manifest), {

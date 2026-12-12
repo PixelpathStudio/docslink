@@ -4,7 +4,8 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { promises as dns } from "node:dns";
+import { chmodSync, copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -180,23 +181,29 @@ const out = (args, data, human) => {
 
 // ── wrangler ─────────────────────────────────────────────────────────────────
 
-function wranglerBin() {
+/** The local wrangler when doclink was installed with npm; otherwise (an
+ * installed skill) wrangler 4 fetched by npx. */
+function wranglerCommand() {
 	try {
 		const pkg = require.resolve("wrangler/package.json");
 		const { bin } = JSON.parse(readFileSync(pkg, "utf8"));
-		return join(dirname(pkg), typeof bin === "string" ? bin : bin.wrangler);
+		return { cmd: process.execPath, pre: [join(dirname(pkg), typeof bin === "string" ? bin : bin.wrangler)], shell: false };
 	} catch {
-		fail("wrangler isn't installed. Run `npm install` in the doclink folder.");
+		return { cmd: process.platform === "win32" ? "npx.cmd" : "npx", pre: ["--yes", "wrangler@4"], shell: process.platform === "win32" };
 	}
 }
 
 /** Runs wrangler; shows its output as it goes and returns it. */
 function wrangler(argv, { input, quiet = false, allowFail = false } = {}) {
 	return new Promise((ok, bad) => {
-		const child = spawn(process.execPath, [wranglerBin(), ...argv], {
+		const w = wranglerCommand();
+		mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+		const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || loadConfig().accountId;
+		const child = spawn(w.cmd, [...w.pre, ...argv], {
 			cwd: CONFIG_DIR,
+			shell: w.shell,
 			stdio: [input === undefined ? "inherit" : "pipe", "pipe", "pipe"],
-			env: { ...process.env, WRANGLER_SEND_METRICS: "false", FORCE_COLOR: "0" },
+			env: { ...process.env, ...(accountId ? { CLOUDFLARE_ACCOUNT_ID: accountId } : {}), WRANGLER_SEND_METRICS: "false", FORCE_COLOR: "0" },
 		});
 		let stdout = "";
 		let stderr = "";
@@ -230,7 +237,7 @@ function wrangler(argv, { input, quiet = false, allowFail = false } = {}) {
  * works from a git clone or from the npx cache. */
 function writeWranglerConfig(cfg, { local = false } = {}) {
 	const conf = {
-		$schema: join(ROOT, "node_modules/wrangler/config-schema.json"),
+		...(existsSync(join(ROOT, "node_modules/wrangler/config-schema.json")) ? { $schema: join(ROOT, "node_modules/wrangler/config-schema.json") } : {}),
 		name: cfg.worker,
 		main: join(ROOT, "src/index.ts"),
 		compatibility_date: "2026-03-01",
@@ -250,6 +257,71 @@ function writeWranglerConfig(cfg, { local = false } = {}) {
 
 // ── commands ─────────────────────────────────────────────────────────────────
 
+/** wrangler whoami, as { loggedIn, email, accounts: [{ id, name }] }. */
+async function whoami() {
+	const r = await wrangler(["whoami", "--json"], { quiet: true, allowFail: true });
+	if (r.code !== 0) return { loggedIn: false, email: null, accounts: [] };
+	try {
+		const j = JSON.parse(r.stdout.slice(r.stdout.indexOf("{")));
+		return { loggedIn: j.loggedIn !== false, email: j.email ?? null, accounts: (j.accounts ?? []).map((a) => ({ id: a.id, name: a.name })) };
+	} catch {
+		return { loggedIn: true, email: null, accounts: [] };
+	}
+}
+
+/** Whether a host's zone is on Cloudflare DNS (custom domains need that). */
+async function cloudflareZone(host) {
+	const parts = host.split(".");
+	for (let i = 0; i < parts.length - 1; i++) {
+		const name = parts.slice(i).join(".");
+		try {
+			const ns = (await dns.resolveNs(name)).map((n) => n.toLowerCase());
+			if (ns.length) return { apex: name, ns, onCloudflare: ns.some((n) => n.endsWith(".ns.cloudflare.com")) };
+		} catch {}
+	}
+	return { apex: null, ns: [], onCloudflare: false };
+}
+
+/** What setup needs and what is already done, for people and agents alike. */
+async function cmdDoctor(args) {
+	const cfg = loadConfig();
+	const node = process.versions.node;
+	const w = wranglerCommand();
+	const who = await whoami();
+	const report = {
+		node,
+		nodeOk: Number(node.split(".")[0]) >= 20,
+		wrangler: w.cmd === process.execPath ? "installed" : "via npx",
+		loggedIn: who.loggedIn,
+		email: who.email,
+		accounts: who.accounts,
+		accountId: cfg.accountId || process.env.CLOUDFLARE_ACCOUNT_ID || null,
+		configured: !!(cfg.url && cfg.token) || !!(process.env.DOCLINK_URL && process.env.DOCLINK_TOKEN),
+		url: process.env.DOCLINK_URL || cfg.url || null,
+		domain: cfg.domain || null,
+		reachable: null,
+	};
+	if (args.domain) report.domainCheck = await cloudflareZone(String(args.domain).replace(/^https?:\/\//, "").replace(/\/.*$/, ""));
+	if (report.configured) {
+		try {
+			const t = target(args);
+			report.reachable = (await fetch(`${t.url}/api/links`, { headers: { Authorization: `Bearer ${t.token}` } })).ok;
+		} catch {
+			report.reachable = false;
+		}
+	}
+	out(args, report, () =>
+		[
+			`Node        ${node} ${report.nodeOk ? "ok" : "(needs 20+)"}`,
+			`wrangler    ${report.wrangler}`,
+			`Cloudflare  ${who.loggedIn ? `logged in${who.email ? ` as ${who.email}` : ""}` : "not logged in"}`,
+			...(who.accounts.length ? [`Accounts    ${who.accounts.map((a) => `${a.name} (${a.id})`).join(", ")}`] : []),
+			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `doclink init`"}`,
+			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : "NOT on Cloudflare DNS"}`] : []),
+		].join("\n"),
+	);
+}
+
 async function cmdInit(args) {
 	const cfg = loadConfig();
 	cfg.worker = args.name || cfg.worker || "doclink";
@@ -258,16 +330,40 @@ async function cmdInit(args) {
 	if (args.domain !== undefined) cfg.domain = args.domain === false ? undefined : String(args.domain).replace(/^https?:\/\//, "").replace(/\/.*$/, "");
 	if (args["site-name"]) cfg.siteName = args["site-name"];
 	if (args["allowed-origins"] !== undefined) cfg.allowedOrigins = String(args["allowed-origins"] || "");
+	if (args.account) cfg.accountId = String(args.account);
+	if (cfg.accountId) process.env.CLOUDFLARE_ACCOUNT_ID = cfg.accountId;
 	mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+
+	if (cfg.domain && !args["skip-dns-check"]) {
+		const zone = await cloudflareZone(cfg.domain);
+		if (!zone.onCloudflare)
+			fail(
+				`${zone.apex || cfg.domain} doesn't use Cloudflare for DNS${zone.ns.length ? ` (its nameservers: ${zone.ns.join(", ")})` : ""}, so Cloudflare can't create ${cfg.domain}.\n` +
+					`Either add ${zone.apex || "the domain"} to Cloudflare (dash.cloudflare.com → Add a domain, then change the nameservers at your registrar; free) and run init again,\n` +
+					"or run `doclink init` without --domain to use a free workers.dev address.",
+			);
+	}
 
 	console.log(`\nSetting up doclink on your Cloudflare account:\n  Worker   ${cfg.worker}\n  R2       ${cfg.bucket}\n  D1       ${cfg.database}\n  Domain   ${cfg.domain || "(workers.dev)"}\n`);
 
 	step("Checking your Cloudflare login");
-	const who = await wrangler(["whoami"], { quiet: true, allowFail: true });
-	if (who.code !== 0 || /not authenticated|You are not logged in/i.test(who.all)) {
-		console.log("Not logged in. Opening the Cloudflare login in your browser…");
+	let who = await whoami();
+	if (!who.loggedIn) {
+		console.log("Not logged in. Opening Cloudflare's login page in your browser: click Allow there.");
 		await wrangler(["login"]);
-	} else console.log("Logged in.");
+		who = await whoami();
+		if (!who.loggedIn) fail("The Cloudflare login didn't finish. Run `doclink init` again and click Allow on the page that opens.");
+	}
+	console.log(`Logged in${who.email ? ` as ${who.email}` : ""}.`);
+	if (!cfg.accountId) {
+		if (who.accounts.length > 1)
+			fail(
+				`This login has ${who.accounts.length} Cloudflare accounts. Pick one and run init again with --account <id>:\n` +
+					who.accounts.map((a) => `  ${a.id}  ${a.name}`).join("\n"),
+			);
+		if (who.accounts.length === 1) cfg.accountId = who.accounts[0].id;
+		if (cfg.accountId) process.env.CLOUDFLARE_ACCOUNT_ID = cfg.accountId;
+	}
 
 	step(`Creating R2 bucket ${cfg.bucket}`);
 	const r2 = await wrangler(["r2", "bucket", "create", cfg.bucket, ...(args.location ? ["--location", args.location] : [])], { quiet: true, allowFail: true });
@@ -363,15 +459,12 @@ async function cmdShare(args) {
 		await wrangler(["r2", "object", "put", `${cfg.bucket}/files/${name}`, "--file", path, "--content-type", TYPES[ext], "--remote"], { quiet: !!args.json });
 	}
 
-	let slug = args.slug ? String(args.slug) : "";
-	let replaced = false;
-	if (slug) {
-		if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(slug)) fail("--slug must be 3-80 lower-case letters, digits or '-'.");
-		const prior = await fetch(`${t.url}/api/links/${slug}`, { headers: { Authorization: `Bearer ${t.token}` } }).catch(() => null);
-		replaced = prior?.ok ?? false;
-	} else slug = `${slugify(title, 40)}-${randomSuffix()}`;
-
-	const manifest = {
+	// --for "Jane Doe, Acme; Raj, Beta" makes one personal link per person (split
+	// on ";" or new lines), so each one's views are told apart. Without it: one
+	// common link for everyone.
+	const recipients = args.for ? String(args.for).split(/[;\n]+/).map((r) => r.trim()).filter(Boolean) : [];
+	if (args.slug && recipients.length > 1) fail("--slug names one link; it can't be used with several --for recipients.");
+	const base = {
 		title,
 		kind: ext === ".pdf" ? "pdf" : "video",
 		file: `files/${name}?v=${version}`,
@@ -379,9 +472,27 @@ async function cmdShare(args) {
 		...(args["download-name"] ? { downloadName: String(args["download-name"]) } : {}),
 		...(args.note ? { note: String(args.note) } : {}),
 	};
-	await call(t, "PUT", `/api/links/${slug}`, JSON.stringify(manifest), { "Content-Type": "application/json" });
-	const url = `${t.url}/${slug}`;
-	out(args, { url, slug, title, file: manifest.file, kind: manifest.kind, replaced }, () => `${replaced ? "Updated" : "Shared"}: ${title}\n${url}`);
+	const results = [];
+	for (const recipient of recipients.length ? recipients : [null]) {
+		let slug = args.slug ? String(args.slug) : "";
+		let replaced = false;
+		if (slug) {
+			if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(slug)) fail("--slug must be 3-80 lower-case letters, digits or '-'.");
+			const prior = await fetch(`${t.url}/api/links/${slug}`, { headers: { Authorization: `Bearer ${t.token}` } }).catch(() => null);
+			replaced = prior?.ok ?? false;
+		} else
+			slug = recipient
+				? `${slugify(recipient.split(/[,(]/)[0], 20)}-${slugify(title, 30)}-${randomSuffix()}`
+				: `${slugify(title, 40)}-${randomSuffix()}`;
+		const manifest = { ...base, ...(recipient ? { recipient } : {}) };
+		await call(t, "PUT", `/api/links/${slug}`, JSON.stringify(manifest), { "Content-Type": "application/json" });
+		results.push({ url: `${t.url}/${slug}`, slug, title, recipient, file: manifest.file, kind: manifest.kind, replaced });
+	}
+	out(args, recipients.length ? results : results[0], () =>
+		recipients.length
+			? `Shared: ${title}, ${results.length} personal link${results.length === 1 ? "" : "s"}\n${results.map((r) => `  ${r.recipient}: ${r.url}`).join("\n")}`
+			: `${results[0].replaced ? "Updated" : "Shared"}: ${title}\n${results[0].url}`,
+	);
 }
 
 function log(args, s) {
@@ -396,6 +507,7 @@ async function cmdLinks(args) {
 		links.length
 			? table(links, [
 					["Title", (l) => l.title],
+					["For", (l) => l.recipient || "everyone"],
 					["Link", (l) => `${t.url}/${l.slug}`],
 					["Kind", (l) => l.kind],
 					["Created", (l) => when(l.created)],
@@ -414,6 +526,7 @@ async function cmdStats(args) {
 			rows.length
 				? table(rows, [
 						["Link", (r) => r.title || r.slug],
+						["For", (r) => r.recipient || "everyone"],
 						["Slug", (r) => r.slug],
 						["Visits", (r) => r.visits],
 						["Time", (r) => dur(r.active_seconds)],
@@ -430,7 +543,7 @@ async function cmdStats(args) {
 	out(args, d, () => {
 		const video = d.link?.kind === "video";
 		const max = Math.max(1, ...d.pages.map((p) => p.seconds));
-		const lines = [`${d.link?.title ?? slug}  ${t.url}/${slug}`, ""];
+		const lines = [`${d.link?.title ?? slug}${d.link?.recipient ? `, for ${d.link.recipient}` : ""}  ${t.url}/${slug}`, ""];
 		lines.push(`Time per ${video ? "tenth of the video" : "page"} (all visits):`);
 		if (!d.pages.length) lines.push("  no page views yet");
 		for (const p of d.pages) lines.push(`  ${String(p.page).padStart(3)}  ${"█".repeat(Math.max(1, Math.round((p.seconds / max) * 30))).padEnd(30)}  ${dur(p.seconds).padStart(7)}  ${p.views} visit${p.views === 1 ? "" : "s"}`);
@@ -442,7 +555,7 @@ async function cmdStats(args) {
 
 function visitTable(visits, withTitle = false) {
 	return table(visits, [
-		...(withTitle ? [["Link", (v) => v.title || v.slug]] : []),
+		...(withTitle ? [["Link", (v) => v.title || v.slug], ["For", (v) => v.recipient || "everyone"]] : []),
 		["Started", (v) => when(v.started)],
 		["Time", (v) => dur(v.active_seconds)],
 		["Pages", (v) => `${v.pages_seen}${v.total_pages ? `/${v.total_pages}` : ""}`],
@@ -492,7 +605,7 @@ async function cmdWatch(args) {
 		for (const v of done) {
 			seen.add(v.visit);
 			if (args.json) console.log(JSON.stringify({ ...v, url: `${t.url}/${v.slug}` }));
-			else console.log(`${when(v.last_seen)}  ${v.title || v.slug}: ${dur(v.active_seconds)}, ${v.pages_seen}${v.total_pages ? `/${v.total_pages}` : ""} pages${v.completed ? ", finished" : ""}${v.downloads ? ", downloaded" : ""} · ${place(v)} · ${v.device}`);
+			else console.log(`${when(v.last_seen)}  ${v.title || v.slug}${v.recipient ? ` (${v.recipient})` : ""}: ${dur(v.active_seconds)}, ${v.pages_seen}${v.total_pages ? `/${v.total_pages}` : ""} pages${v.completed ? ", finished" : ""}${v.downloads ? ", downloaded" : ""} · ${place(v)} · ${v.device}`);
 			if (args.exec) await runHook(String(args.exec), { ...v, url: `${t.url}/${v.slug}` });
 		}
 		writeFileSync(stateFile, JSON.stringify([...seen].slice(-5000)));
@@ -557,6 +670,9 @@ async function cmdInstallSkill(args) {
 		copyFileSync(join(src, "SKILL.md"), join(dest, "SKILL.md"));
 		copyFileSync(fileURLToPath(import.meta.url), join(dest, "scripts/doclink.mjs"));
 		chmodSync(join(dest, "scripts/doclink.mjs"), 0o755);
+		// The Worker itself, so the agent can run `init` and `deploy` from the skill.
+		for (const dir of ["src", "public", "migrations"]) cpSync(join(ROOT, dir), join(dest, dir), { recursive: true });
+		copyFileSync(join(ROOT, "package.json"), join(dest, "package.json"));
 		if (withToken) {
 			const t = target(args);
 			writeFileSync(join(dest, "config.json"), `${JSON.stringify({ url: t.url, token: t.token }, null, 2)}\n`, { mode: 0o600 });
@@ -590,14 +706,17 @@ async function cmdInstallSkill(args) {
 const HELP = `doclink ${VERSION}: tracked links for PDFs and videos, on your own Cloudflare account
 
 Setup
-  doclink init [--name doclink] [--domain docs.example.com] [--location wnam]
-               creates the R2 bucket and D1 database, deploys the Worker, sets the token
+  doclink doctor [--domain docs.example.com]   what setup needs / what is done (with --json for agents)
+  doclink init [--domain docs.example.com] [--account <id>] [--name doclink] [--location wnam]
+               logs in to Cloudflare if needed, creates the R2 bucket and D1 database,
+               deploys the Worker, sets the token
   doclink deploy                 redeploy after an update
   doclink dev [--port 8787]      run it locally with wrangler dev
 
 Share
-  doclink share <file> [--title "…"] [--slug name] [--no-download] [--download-name "…"] [--note "…"]
-               upload a PDF/MP4/WebM/MOV and print its link (--slug of an existing link replaces its file)
+  doclink share <file> [--title "…"] [--for "Jane, Acme; Raj, Beta"] [--slug name] [--no-download] [--download-name "…"] [--note "…"]
+               upload a PDF/MP4/WebM/MOV and print its link: one common link, or with --for one personal
+               link per person (";"-separated). --slug of an existing link replaces its file
   doclink links                  every link
   doclink unshare <slug>         turn a link off
 
@@ -619,7 +738,7 @@ Other
 Every command takes --json, and --url / --token (or DOCLINK_URL / DOCLINK_TOKEN).
 Config: ${CONFIG_FILE}`;
 
-const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, "install-skill": cmdInstallSkill };
+const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, "install-skill": cmdInstallSkill, doctor: cmdDoctor };
 
 async function run() {
 	const [cmd, ...rest] = process.argv.slice(2);

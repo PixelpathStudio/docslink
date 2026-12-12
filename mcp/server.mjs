@@ -22,12 +22,17 @@ const TOOLS = [
 	{
 		name: "share_file",
 		description:
-			"Upload a local PDF or video (mp4, webm, mov) to the user's doclink and return a tracked link to send. Each link records who opened it, time per page, how far they got and where (city level). Pass slug to replace the file behind an existing link.",
+			"Upload a local PDF or video (mp4, webm, mov) to the user's doclink and return tracked links: one common link, or one personal link per recipient. Ask the user which they want if they haven't said. Each link records who opened it, time per page, how far they got and where (city level). Pass slug to replace the file behind an existing link.",
 		inputSchema: {
 			type: "object",
 			properties: {
 				path: { type: "string", description: "Absolute path of the local file" },
 				title: { type: "string", description: "Title shown in the viewer, e.g. 'Acme x Example: proposal'" },
+				recipients: {
+					type: "array",
+					items: { type: "string" },
+					description: "People to make personal links for, e.g. ['Jane Doe, Acme', 'Raj, Beta']: one link each, so their views are told apart. Omit for one common link for everyone.",
+				},
 				slug: { type: "string", description: "Optional link name (3-80 of a-z 0-9 -). Reusing one replaces that link's file." },
 				download: { type: "boolean", description: "Offer a download button (default true)" },
 				note: { type: "string", description: "Private note stored with the link, e.g. who it was sent to" },
@@ -84,6 +89,7 @@ async function callTool(name, a = {}) {
 		case "share_file": {
 			const args = ["share", String(a.path ?? "")];
 			if (a.title) args.push("--title", String(a.title));
+			if (Array.isArray(a.recipients) && a.recipients.length) args.push("--for", a.recipients.map(String).join(";"));
 			if (a.slug) args.push("--slug", String(a.slug));
 			if (a.download === false) args.push("--no-download");
 			if (a.note) args.push("--note", String(a.note));

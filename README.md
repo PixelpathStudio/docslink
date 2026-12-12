@@ -61,7 +61,7 @@ export DOCLINK_URL=https://doclink.you.workers.dev DOCLINK_TOKEN=…
 ## Sharing
 
 ```bash
-doclink share <file> [--title "…"] [--slug name] [--no-download] [--download-name "…"] [--note "…"]
+doclink share <file> [--title "…"] [--for "Jane, Acme; Raj, Beta"] [--slug name] [--no-download] [--download-name "…"] [--note "…"]
 doclink links
 doclink unshare <slug>
 ```
@@ -70,8 +70,10 @@ doclink unshare <slug>
   `files/<name>-<md5>.<ext>` and linked with `?v=<md5>`, so a changed file is a
   new object, old links keep working, and each version can sit in the edge
   cache for 30 days. Uploading the same file twice uploads it once.
-- Each `share` makes a new link with an unguessable slug (`title-xxxxxx`). Make
-  one link per recipient to tell their views apart; `--note` stores who it's for.
+- Without `--for`, `share` makes **one common link** (`title-xxxxxx`). With
+  `--for "Jane Doe, Acme; Raj, Beta"` it makes **one personal link per person**
+  (`jane-doe-title-xxxxxx`), so stats show who read what. Recipient names are
+  visible only to you, never in the viewer.
 - `--slug <existing>` swaps the file behind a link you already sent.
 - `unshare` turns a link off (immediately here, within 60 s at other Cloudflare
   locations). The file and the view history stay.
@@ -114,24 +116,41 @@ Without a valid token every `/api/*` path answers 404.
 
 ## Use it from Claude or Codex
 
-The skill teaches an agent to share files and read views with the CLI.
+Install the skill, then just talk to Claude:
 
 ```bash
-doclink install-skill                       # → ~/.claude/skills/doclink (+ ~/.codex/skills/doclink if ~/.codex exists)
-doclink install-skill --codex               # Codex only
-doclink install-skill --zip doclink-skill.zip   # for Claude.ai / the desktop app: Settings → Capabilities → Skills
+npx doclink-cf install-skill        # or, from a clone: node cli/doclink.mjs install-skill
+# → ~/.claude/skills/doclink (+ ~/.codex/skills/doclink if ~/.codex exists)
 ```
 
-The installed skill carries its own copy of the CLI (`scripts/doclink.mjs`,
-no dependencies), so it works without this repo. On your machine it reads
-`~/.config/doclink/config.json`. Claude.ai runs skills in a sandbox that can't
-see that file: either add `--with-token` to the zip (the token is then inside
-the zip, so keep it private) or give the sandbox `DOCLINK_URL`/`DOCLINK_TOKEN`.
-The sandbox also needs network access to your Worker's domain (Claude settings
-→ code execution → allowed domains).
+You don't need to run `init` yourself. The first time you say *"share
+~/Downloads/proposal.pdf"*, Claude checks with `doclink doctor`, sees it isn't
+set up, and asks the questions only you can answer, in one go:
 
-Then ask things like *"share ~/Downloads/proposal.pdf with Acme as a tracked
-link"* or *"did anyone open the Acme proposal? how far did they get?"*.
+- your own domain (e.g. `docs.acme.com`) or a free workers.dev address,
+- whether you have a Cloudflare account (and which one, if you have several).
+
+It checks the domain's DNS is on Cloudflare (and explains how to move it if not),
+runs `doclink init`, tells you to click **Allow** on the Cloudflare page that
+opens, and waits until your domain answers. After that, each time you share
+something it asks:
+
+- **personal links** (one per person, so you see who read what) or **one common link**,
+- the title the reader sees (it proposes one), and whether to allow downloads,
+
+then uploads, and hands you the links ready to paste. Ask *"did Jane open the
+Acme proposal? how far did she get?"* and it reads the stats.
+
+The installed skill is self-contained: it carries the CLI and the Worker code,
+and fetches wrangler with npx when setting up, so it works without this repo.
+
+**Claude.ai / desktop app (skill upload):** `doclink install-skill --zip
+doclink-skill.zip`, then upload it under Settings → Capabilities → Skills.
+Claude.ai runs skills in a sandbox that can't open a Cloudflare login page or
+see `~/.config/doclink`, so set up first (in Claude Code, Codex or a terminal),
+then build the zip with `--with-token` so it carries your address and key (keep
+that zip private), and allow your docs domain under code execution → allowed
+domains.
 
 ### MCP
 

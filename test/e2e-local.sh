@@ -7,7 +7,7 @@ WORK=$(mktemp -d)
 PORT=${PORT:-8791}
 export DOCLINK_CONFIG_DIR="$WORK/config" DOCLINK_URL="http://localhost:$PORT" DOCLINK_TOKEN="e2e-token-$$"
 UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
-CLI="node cli/doclink.mjs"
+CLI="${DOCLINK_CLI:-node cli/doclink.mjs}"
 cleanup() { [[ -n "${DEV_PID:-}" ]] && kill "$DEV_PID" 2>/dev/null; wait 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { printf '  ok  %s\n' "$1"; }
@@ -63,6 +63,15 @@ pass "visits feed"
 SHARE2=$($CLI share "$WORK/Quarterly Review.pdf" --title "Quarterly review v2" --slug "$SLUG" --json)
 [[ $(node -pe 'JSON.parse(process.argv[1]).replaced' "$SHARE2") == true ]] || die "replace by slug"
 pass "re-share to an existing slug"
+
+PERS=$($CLI share "$WORK/Quarterly Review.pdf" --title "Quarterly review" --for "Jane Doe, Acme; Raj Patel, Beta" --json)
+node -e '
+const r = JSON.parse(process.argv[1]);
+if (r.length !== 2 || r[0].recipient !== "Jane Doe, Acme" || !/^jane-doe-quarterly-review-/.test(r[0].slug)) { console.error("FAIL  personal links", r); process.exit(1); }
+' "$PERS"
+$CLI links --json | grep -q '"recipient": "Raj Patel, Beta"' || die "links list recipient"
+curl -s "$DOCLINK_URL/$(node -pe 'JSON.parse(process.argv[1])[0].slug' "$PERS")" | grep -q "Jane" && die "viewer page leaks recipient"
+pass "personal links per recipient (--for), recipient never in the viewer page"
 
 $CLI watch --every 5m >/dev/null 2>&1 && die "watch accepted a 5 minute poll"
 pass "watch refuses polls under 10 minutes"
