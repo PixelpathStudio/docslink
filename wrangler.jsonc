@@ -1,0 +1,50 @@
+{
+	// doclink: tracked document links on your own Cloudflare account.
+	//
+	// `npx doclink-cf init` (or `npm run setup`) creates the R2 bucket and D1
+	// database, writes their ids to a git-ignored wrangler.local.jsonc built from
+	// this file, and deploys. The "Deploy to Cloudflare" button reads this file as
+	// it is and provisions the bucket and database for you.
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "doclink",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-03-01",
+
+	// Served on <name>.<your-subdomain>.workers.dev by default. For your own
+	// domain, run `doclink init --domain docs.example.com` or uncomment:
+	// "routes": [{ "pattern": "docs.example.com", "custom_domain": true }],
+	"workers_dev": true,
+
+	// The viewer (HTML, JS, pdf.js). Requests that match no file go to the Worker.
+	"assets": {
+		"directory": "./public",
+		"binding": "ASSETS",
+		"html_handling": "none",
+		"not_found_handling": "none"
+	},
+
+	// Files (files/<name>) and link manifests (links/<slug>.json).
+	"r2_buckets": [{ "binding": "DOCS", "bucket_name": "doclink-files" }],
+
+	// View events. Read only by /api/* (behind STATS_TOKEN), never by the viewer.
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "doclink-views",
+			"migrations_dir": "migrations"
+		}
+	],
+
+	"vars": {
+		// Other origins allowed to fetch files and send events, comma-separated.
+		// Leave empty: the viewer is served from this Worker, so it needs none.
+		// Set only if you embed the viewer on another site.
+		"ALLOWED_ORIGINS": "",
+		// Shown as the page title before a link's own title loads, and in link
+		// previews (which never show a link's title).
+		"SITE_NAME": "Shared document"
+	},
+
+	// Secret (wrangler secret put STATS_TOKEN): required to read /api/* and /stats.
+	"observability": { "logs": { "enabled": true } }
+}

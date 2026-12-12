@@ -1,0 +1,42 @@
+{
+  "name": "doclink-cf",
+  "version": "0.1.0",
+  "description": "Share PDFs and videos as tracked links from your own Cloudflare account: a viewer, first-party view analytics, a CLI and an Agent Skill.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "doclink": "cli/doclink.mjs"
+  },
+  "files": [
+    "cli",
+    "mcp",
+    "src",
+    "public",
+    "migrations",
+    "skills",
+    "wrangler.jsonc",
+    ".dev.vars.example",
+    "tsconfig.json"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "setup": "node cli/doclink.mjs init",
+    "dev": "node cli/doclink.mjs dev",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "vendor:pdfjs": "node scripts/vendor-pdfjs.mjs",
+    "test": "bash test/e2e-local.sh",
+    "mcp": "node mcp/server.mjs"
+  },
+  "dependencies": {
+    "wrangler": "^4.81.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251201.0",
+    "pdfjs-dist": "^5.4.0",
+    "typescript": "^5.6.0"
+  },
+  "keywords": ["cloudflare", "workers", "r2", "d1", "pdf", "docsend", "analytics", "agent-skill", "mcp"]
+}

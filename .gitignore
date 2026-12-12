@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.dev.vars
+wrangler.local.jsonc
+.doclink/
+*.log
+.DS_Store
+/config.json

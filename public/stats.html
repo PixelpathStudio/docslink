@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Views · {{SITE_NAME}}</title>
+<style>
+body{margin:0;padding:32px;background:#f6f4f0;color:#272727;font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1{font-size:22px;font-weight:500;margin:0 0 4px}h2{font-size:17px;font-weight:500;margin:28px 0 8px}
+p.note{color:#7e7c79;margin:0 0 20px}
+.wrap{overflow-x:auto;background:#fff;border:1px solid #e1e1e1;border-radius:12px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #ededed;white-space:nowrap}
+th{font-weight:500;color:#515151;background:#fafafa}
+tr:last-child td{border-bottom:0}
+a{color:#272727}button{font:inherit}
+.bar{display:inline-block;height:8px;background:#d9c3ab;border-radius:4px;vertical-align:middle;margin-right:8px}
+form{display:flex;gap:8px;max-width:420px}input{flex:1;padding:8px 10px;border:1px solid #ccc;border-radius:8px;font:inherit}
+form button{padding:8px 14px;border:0;border-radius:8px;background:#272727;color:#fff;cursor:pointer}
+.muted{color:#7e7c79}
+</style>
+</head>
+<body>
+<h1>Document views</h1>
+<p class="note">One row per link. Times are active viewing time (tab visible); link scanners and bots are left out. Times are shown in your time zone.</p>
+<div id="out"></div>
+<script type="module">
+// The token lives in the URL fragment (#token=…), which browsers never send to the
+// server, so it stays out of logs. It is kept in sessionStorage for this tab only.
+const out = document.getElementById("out");
+const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
+if (fromHash) {
+	sessionStorage.setItem("doclink-token", fromHash);
+	history.replaceState(null, "", location.pathname + location.search);
+}
+const token = sessionStorage.getItem("doclink-token");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "–");
+const dur = (s) => { s = Math.round(s || 0); if (!s) return "–"; const m = Math.floor(s / 60); return m ? `${m}m ${s % 60}s` : `${s}s`; };
+const where = (v) => [v.city, v.region, v.country].filter(Boolean).join(", ") || "–";
+
+function askToken(msg = "") {
+	out.innerHTML = `<p class="note">${esc(msg)}Paste your doclink token (from <code>doclink token</code>).</p>
+	<form><input type="password" autocomplete="off" placeholder="token"><button>Open</button></form>`;
+	out.querySelector("form").onsubmit = (e) => {
+		e.preventDefault();
+		sessionStorage.setItem("doclink-token", out.querySelector("input").value.trim());
+		location.reload();
+	};
+}
+
+async function api(path) {
+	const res = await fetch(path, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
+	if (res.status === 404 || res.status === 401) throw Object.assign(new Error("auth"), { auth: true });
+	if (!res.ok) throw new Error(`${res.status}`);
+	return res.json();
+}
+
+async function overview() {
+	const rows = await api("/api/stats");
+	out.innerHTML = `<div class="wrap"><table><thead><tr><th>Link</th><th>Visits</th><th>First opened</th><th>Last seen</th><th>Time spent</th><th>Pages seen</th><th>Finished</th><th>Downloads</th><th>Where (latest)</th><th>Devices</th></tr></thead><tbody>${
+		rows.map((r) => `<tr>
+			<td><a href="?slug=${encodeURIComponent(r.slug)}">${esc(r.title || r.slug)}</a><div class="muted">/${esc(r.slug)}</div></td>
+			<td>${r.visits}</td><td>${when(r.first_open)}</td><td>${when(r.last_seen)}</td>
+			<td>${dur(r.active_seconds)}</td><td>${r.pages_seen}${r.total_pages ? ` / ${r.total_pages}` : ""}</td>
+			<td>${r.completed ? "Yes" : "–"}</td><td>${r.downloads || "–"}</td><td>${esc(r.where || "–")}</td><td>${esc(r.devices || "–")}</td>
+		</tr>`).join("") || '<tr><td colspan="10">No opens yet.</td></tr>'
+	}</tbody></table></div>`;
+}
+
+async function detail(slug) {
+	const d = await api(`/api/stats?slug=${encodeURIComponent(slug)}`);
+	const max = Math.max(1, ...d.pages.map((p) => p.seconds));
+	const isVideo = d.link?.kind === "video";
+	out.innerHTML = `<p><a href="?">← All links</a></p>
+	<h2>${esc(d.link?.title || slug)} <span class="muted">/${esc(slug)}</span></h2>
+	<h2>Time per ${isVideo ? "tenth of the video" : "page"}</h2>
+	<div class="wrap"><table><thead><tr><th>${isVideo ? "Part" : "Page"}</th><th>Time</th><th>Visits that saw it</th></tr></thead><tbody>${
+		d.pages.map((p) => `<tr><td>${p.page}</td><td><span class="bar" style="width:${Math.round((p.seconds / max) * 200)}px"></span>${dur(p.seconds)}</td><td>${p.views}</td></tr>`).join("") || '<tr><td colspan="3">No page views yet.</td></tr>'
+	}</tbody></table></div>
+	<h2>Visits</h2>
+	<div class="wrap"><table><thead><tr><th>Started</th><th>Last active</th><th>Time</th><th>Pages seen</th><th>Path</th><th>Finished</th><th>Downloads</th><th>Where</th><th>Device</th></tr></thead><tbody>${
+		d.visits.map((v) => `<tr><td>${when(v.started)}</td><td>${when(v.last_seen)}</td><td>${dur(v.active_seconds)}</td>
+			<td>${v.pages_seen}${v.total_pages ? ` / ${v.total_pages}` : ""}</td><td>${esc(v.path.join(" → ") || "–")}</td>
+			<td>${v.completed ? "Yes" : "–"}</td><td>${v.downloads || "–"}</td><td>${esc(where(v))}</td><td>${esc(v.device || "–")}</td></tr>`).join("") || '<tr><td colspan="9">No visits yet.</td></tr>'
+	}</tbody></table></div>`;
+}
+
+if (!token) askToken();
+else {
+	const slug = new URLSearchParams(location.search).get("slug");
+	(slug ? detail(slug) : overview()).catch((e) => {
+		if (e.auth) { sessionStorage.removeItem("doclink-token"); askToken("That token didn't work. "); }
+		else out.innerHTML = `<p class="note">Couldn't load views (${esc(e.message)}).</p>`;
+	});
+}
+</script>
+</body>
+</html>

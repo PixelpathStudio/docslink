@@ -1,0 +1,202 @@
+# doclink
+
+Share PDFs and videos as tracked links from **your own Cloudflare account**.
+You get a link you can send, and a record of what happened when people opened
+it: when, for how long, time on each page, how far they read, whether they
+downloaded it, and roughly where from. Like DocSend, but you host it, it runs
+on Cloudflare's free tier, and it sets no cookies.
+
+- **Worker** (`src/`) serves the viewer, the files (with byte ranges, so page 1
+  of a large deck shows before the rest has loaded) and a token-protected API.
+- **Viewer** (`public/`) is plain JS + [pdf.js](https://mozilla.github.io/pdf.js/),
+  served from the same Worker: no second app and no CDN.
+- **CLI** (`doclink`) sets everything up, shares files and reads views.
+- **Agent Skill** (`skills/doclink/SKILL.md`) lets Claude Code, the Claude apps
+  and Codex share files and answer "did they read it?".
+- **MCP server** (`mcp/server.mjs`) offers the same tools to any MCP client.
+
+## Quick start
+
+You need Node 20+ and a Cloudflare account (the free plan is enough).
+
+```bash
+git clone https://github.com/OWNER/doclink && cd doclink
+npm install
+npm run setup          # same as: npx doclink init
+```
+
+`init` opens Cloudflare's login in your browser if needed, then creates an R2
+bucket (`doclink-files`) and a D1 database (`doclink-views`), creates the events
+table, deploys the Worker to `doclink.<your-subdomain>.workers.dev`, sets a
+random owner token as the Worker secret `DOCLINK_TOKEN`, and saves the address
+and token to `~/.config/doclink/config.json` (readable only by you).
+
+```bash
+npm link               # puts `doclink` on your PATH (or use `node cli/doclink.mjs`)
+doclink share deck.pdf --title "Acme × Example: proposal"
+# Shared: Acme × Example: proposal
+# https://doclink.you.workers.dev/acme-example-proposal-k3m9qa
+doclink stats
+```
+
+Options: `doclink init --domain docs.example.com` serves it on your own domain
+(the zone must be on Cloudflare; the edge cache only works on a custom domain),
+`--name` changes the Worker/bucket/database names, `--location wnam|enam|weur|eeur|apac|oc`
+places the bucket near your readers. If your login has several Cloudflare
+accounts, set `CLOUDFLARE_ACCOUNT_ID` first.
+
+### Deploy to Cloudflare button
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/OWNER/doclink)
+
+The button forks the repo into your GitHub account, provisions the R2 bucket
+and D1 database from `wrangler.jsonc`, and asks for `DOCLINK_TOKEN` (any long
+random string, e.g. `openssl rand -hex 24`). The Worker creates its table on
+first use if migrations didn't run. Then point the CLI at it:
+
+```bash
+export DOCLINK_URL=https://doclink.you.workers.dev DOCLINK_TOKEN=…
+```
+
+## Sharing
+
+```bash
+doclink share <file> [--title "…"] [--slug name] [--no-download] [--download-name "…"] [--note "…"]
+doclink links
+doclink unshare <slug>
+```
+
+- PDF, MP4/M4V, WebM and MOV. Files are stored as
+  `files/<name>-<md5>.<ext>` and linked with `?v=<md5>`, so a changed file is a
+  new object, old links keep working, and each version can sit in the edge
+  cache for 30 days. Uploading the same file twice uploads it once.
+- Each `share` makes a new link with an unguessable slug (`title-xxxxxx`). Make
+  one link per recipient to tell their views apart; `--note` stores who it's for.
+- `--slug <existing>` swaps the file behind a link you already sent.
+- `unshare` turns a link off (immediately here, within 60 s at other Cloudflare
+  locations). The file and the view history stay.
+- Uploads go through the Worker's API, so a second machine needs only
+  `DOCLINK_URL` + `DOCLINK_TOKEN`, not a Cloudflare login. Files over 95 MB (the
+  Worker request limit on Free/Pro plans) go straight to R2 with wrangler.
+
+## Views
+
+```bash
+doclink stats                 # one row per link: visits, time, pages seen, finished, downloads, where
+doclink stats <slug>          # time per page, and every visit with its path through the pages
+doclink visits --since 24h    # recent visits across links
+doclink dashboard             # the same as a web page, in your browser
+doclink watch --every 15m [--exec "./notify.sh"]   # one line (or hook call) per finished visit
+```
+
+All commands take `--json`. A **visit** is one page load. Time is **active**
+time: the clock stops while the tab is hidden. Videos are tracked as ten
+"pages", one per tenth of the running time, so `7/10` means "watched into 70%".
+
+The dashboard is `https://<your-worker>/stats`; it asks for the token, or takes
+it in the URL fragment (`/stats#token=…`), which browsers never send to the server.
+
+### API
+
+Everything the CLI does is plain HTTP with `Authorization: Bearer $DOCLINK_TOKEN`:
+
+| Method | Path | |
+| --- | --- | --- |
+| GET | `/api/stats` | one row per link (`?bots=1` includes scanners) |
+| GET | `/api/stats?slug=…` | `{ link, pages: [{page, seconds, views}], visits: […] }` |
+| GET | `/api/visits?since=ISO&slug=…&limit=…` | visits active since a time, newest first |
+| GET | `/api/links` | links with title, kind, file, created |
+| PUT | `/api/files/<name>` | upload (body = bytes) |
+| PUT | `/api/links/<slug>` | `{ title, file, kind?, download?, downloadName?, note? }` |
+| DELETE | `/api/links/<slug>` | turn a link off |
+
+Without a valid token every `/api/*` path answers 404.
+
+## Use it from Claude or Codex
+
+The skill teaches an agent to share files and read views with the CLI.
+
+```bash
+doclink install-skill                       # → ~/.claude/skills/doclink (+ ~/.codex/skills/doclink if ~/.codex exists)
+doclink install-skill --codex               # Codex only
+doclink install-skill --zip doclink-skill.zip   # for Claude.ai / the desktop app: Settings → Capabilities → Skills
+```
+
+The installed skill carries its own copy of the CLI (`scripts/doclink.mjs`,
+no dependencies), so it works without this repo. On your machine it reads
+`~/.config/doclink/config.json`. Claude.ai runs skills in a sandbox that can't
+see that file: either add `--with-token` to the zip (the token is then inside
+the zip, so keep it private) or give the sandbox `DOCLINK_URL`/`DOCLINK_TOKEN`.
+The sandbox also needs network access to your Worker's domain (Claude settings
+→ code execution → allowed domains).
+
+Then ask things like *"share ~/Downloads/proposal.pdf with Acme as a tracked
+link"* or *"did anyone open the Acme proposal? how far did they get?"*.
+
+### MCP
+
+```bash
+claude mcp add doclink -- node /path/to/doclink/mcp/server.mjs
+```
+
+Tools: `share_file`, `list_links`, `link_stats`, `recent_visits`, `unshare_link`.
+The server calls the CLI and never returns the token.
+
+## Privacy
+
+doclink is built to tell you whether a document was read, not who the reader is.
+
+- **No cookies, no local storage, no fingerprinting, no third-party scripts.**
+  The viewer page sets nothing, so it needs no cookie banner.
+- **No IP addresses.** Location is Cloudflare's own lookup of the connection
+  (city, region, country), stored as text; the IP is never read or stored.
+- **Visits are anonymous.** `visit` is a random id made per page load and
+  forgotten when the tab closes. The only identity is the link itself, i.e. who
+  you sent it to; forwarded links look like the same recipient.
+- **Bots are labelled, not counted.** Mail security scanners (Mimecast,
+  Proofpoint, Safe Links…), chat link previews, crawlers and HTTP libraries are
+  stored with `device = 'bot'` and left out of every number unless you ask
+  (`--bots`).
+- **Private pages.** Viewer pages send `noindex`, `no-referrer`, and link
+  previews show only `SITE_NAME`, never a document's title. `robots.txt`
+  disallows everything.
+- **Unlisted, not secret.** Anyone with a link can open its file. Don't use
+  doclink for documents that need a login.
+- Data stays in your Cloudflare account. Delete it with
+  `wrangler d1 execute doclink-views --remote --command "DELETE FROM events WHERE slug = '…'"`.
+
+If you share links with people in the EU/UK, tell them in your message that the
+link records anonymous reading statistics.
+
+## Costs and limits (and the lessons behind them)
+
+Everything fits in Cloudflare's free tier for normal use. Things that matter:
+
+- **D1 is read only by `/api/*`.** Viewers cause writes only (one batch per
+  event flush). The free tier allows 5M rows read a day.
+- **`events` has a `(ts, visit)` index.** Without it, each `/api/visits` call
+  scanned the whole table; the deployment this came from polled every 2 minutes
+  from two processes and ran out of the daily read allowance.
+- **Poll at most every 10 minutes.** `doclink watch` refuses anything shorter.
+- **Versioned files are cached at the edge for 30 days** (custom domain only;
+  the Cache API does nothing on workers.dev), manifests for 60 seconds.
+- R2 free tier: 10 GB stored, no egress fees. Worker requests: 100k/day free.
+
+## Development
+
+```bash
+npm run dev          # wrangler dev on :8787 with local R2 + D1 (token: dev-token-change-me)
+DOCLINK_URL=http://localhost:8787 DOCLINK_TOKEN=dev-token-change-me doclink share x.pdf
+npm test             # end-to-end against a local Worker; touches no Cloudflare account
+npm run typecheck
+npm run vendor:pdfjs # refresh public/vendor/pdfjs after updating pdfjs-dist
+doclink deploy       # redeploy after pulling changes
+```
+
+Layout: `src/index.ts` (Worker), `public/` (viewer, stats page, pdf.js),
+`migrations/` (D1), `cli/doclink.mjs` (CLI), `mcp/server.mjs`, `skills/doclink/`.
+
+## License
+
+MIT. pdf.js (in `public/vendor/pdfjs`) is Apache-2.0, © Mozilla; its license is
+alongside it.

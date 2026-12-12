@@ -1,0 +1,3 @@
+# Token that unlocks /stats and /api/* (views, visits, links). Use a long random
+# string, e.g. `openssl rand -hex 24`. `doclink init` makes one for you.
+STATS_TOKEN=

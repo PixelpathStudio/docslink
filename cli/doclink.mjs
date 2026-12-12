@@ -1,0 +1,640 @@
+#!/usr/bin/env node
+// doclink: share PDFs and videos as tracked links from your own Cloudflare account.
+// Run `doclink help` for the commands.
+
+import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(import.meta.url);
+// Inside an installed skill this file sits in <skill>/scripts/, with no package.json.
+const VERSION = (() => {
+	try {
+		return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
+	} catch {
+		return "skill";
+	}
+})();
+const IN_SKILL = existsSync(join(ROOT, "SKILL.md"));
+
+const CONFIG_DIR = process.env.DOCLINK_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "doclink");
+const CONFIG_FILE = join(CONFIG_DIR, "config.json");
+const WRANGLER_CONFIG = join(CONFIG_DIR, "wrangler.json");
+
+const TYPES = { ".pdf": "application/pdf", ".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime" };
+// Requests through a Worker are capped at 100 MB on the Free and Pro plans;
+// bigger files go straight to R2 with wrangler instead.
+const HTTP_UPLOAD_LIMIT = 95 * 1024 * 1024;
+// The original deployment polled every 2 minutes from two processes and ran out
+// of D1's free daily reads. 10 minutes is the floor.
+const MIN_POLL_MINUTES = 10;
+
+// ── small helpers ────────────────────────────────────────────────────────────
+
+class UserError extends Error {}
+const fail = (msg) => {
+	throw new UserError(msg);
+};
+
+function parseArgs(argv) {
+	const args = { _: [] };
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i];
+		if (a === "--") {
+			args._.push(...argv.slice(i + 1));
+			break;
+		}
+		if (a.startsWith("--")) {
+			const [k, inline] = a.slice(2).split(/=(.*)/s);
+			if (k.startsWith("no-")) args[k.slice(3)] = false;
+			else if (inline !== undefined) args[k] = inline;
+			else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) args[k] = argv[++i];
+			else args[k] = true;
+		} else args._.push(a);
+	}
+	return args;
+}
+
+function loadConfig() {
+	// ~/.config/doclink/config.json, else a config.json inside an installed skill
+	// folder (only there if the owner chose `install-skill --zip … --with-token`).
+	for (const file of [CONFIG_FILE, ...(IN_SKILL ? [join(ROOT, "config.json")] : [])]) {
+		if (!existsSync(file)) continue;
+		try {
+			return JSON.parse(readFileSync(file, "utf8"));
+		} catch {
+			fail(`Can't read ${file}; fix or delete it and run \`doclink init\`.`);
+		}
+	}
+	return {};
+}
+
+function saveConfig(cfg) {
+	mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+	writeFileSync(CONFIG_FILE, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
+	chmodSync(CONFIG_FILE, 0o600);
+}
+
+/** Where to reach the Worker: flags, then env, then the saved config. */
+function target(args) {
+	const cfg = loadConfig();
+	const url = (args.url || process.env.DOCLINK_URL || cfg.url || "").replace(/\/+$/, "");
+	const token = args.token || process.env.DOCLINK_TOKEN || cfg.token || "";
+	if (!url || !token) fail("doclink isn't set up on this machine. Run `doclink init` (or set DOCLINK_URL and DOCLINK_TOKEN).");
+	return { url, token, cfg };
+}
+
+async function call(t, method, path, body, headers = {}) {
+	let res;
+	try {
+		res = await fetch(`${t.url}${path}`, {
+			method,
+			body,
+			headers: { Authorization: `Bearer ${t.token}`, "User-Agent": `doclink-cli/${VERSION}`, ...headers },
+		});
+	} catch (err) {
+		fail(`Can't reach ${t.url} (${err.cause?.code || err.message}).`);
+	}
+	if (method === "HEAD") return res;
+	const text = await res.text();
+	let data;
+	try {
+		data = text ? JSON.parse(text) : null;
+	} catch {
+		data = text;
+	}
+	if (res.status === 404 && path.startsWith("/api/") && data?.error === "Not found" && method === "GET" && !path.includes("/links/"))
+		fail(`${t.url} refused the token (or isn't a doclink Worker). Check DOCLINK_TOKEN / run \`doclink init\`.`);
+	if (!res.ok) fail(`${method} ${path} → ${res.status}: ${data?.error || text.slice(0, 300)}`);
+	return data;
+}
+
+function slugify(s, max = 40) {
+	return (
+		s
+			.normalize("NFKD")
+			.replace(/[̀-ͯ]/g, "")
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, max)
+			.replace(/-+$/, "") || "doc"
+	);
+}
+
+function randomSuffix(n = 6) {
+	const abc = "abcdefghijkmnpqrstuvwxyz23456789";
+	return [...randomBytes(n)].map((b) => abc[b % abc.length]).join("");
+}
+
+function md5(path) {
+	return new Promise((ok, bad) => {
+		const h = createHash("md5");
+		createReadStream(path)
+			.on("data", (d) => h.update(d))
+			.on("end", () => ok(h.digest("hex")))
+			.on("error", bad);
+	});
+}
+
+function parseDuration(s, fallbackMinutes) {
+	if (s === undefined || s === true) return fallbackMinutes;
+	const m = String(s).match(/^(\d+(?:\.\d+)?)\s*(m|min|h|d)?$/i);
+	if (!m) fail(`Can't read the duration "${s}" (use e.g. 15m, 2h, 7d).`);
+	const n = Number(m[1]);
+	const unit = (m[2] || "m").toLowerCase();
+	return unit.startsWith("h") ? n * 60 : unit === "d" ? n * 1440 : n;
+}
+
+function sinceIso(s, fallbackMinutes) {
+	if (s && !/^\d+(\.\d+)?\s*(m|min|h|d)?$/i.test(String(s)) && !Number.isNaN(Date.parse(s))) return new Date(s).toISOString();
+	return new Date(Date.now() - parseDuration(s, fallbackMinutes) * 60_000).toISOString();
+}
+
+const dur = (s) => {
+	s = Math.round(s || 0);
+	if (!s) return "–";
+	const m = Math.floor(s / 60);
+	return m ? `${m}m ${String(s % 60).padStart(2, "0")}s` : `${s}s`;
+};
+const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "–");
+const place = (v) => [v.city, v.region, v.country].filter(Boolean).join(", ") || "–";
+
+function table(rows, cols) {
+	if (!rows.length) return "";
+	const cells = rows.map((r) => cols.map(([, f]) => String(f(r) ?? "–")));
+	const widths = cols.map(([h], i) => Math.min(64, Math.max(h.length, ...cells.map((c) => c[i].length))));
+	const fit = (s, w) => (s.length > w ? `${s.slice(0, w - 1)}…` : s.padEnd(w));
+	return [cols.map(([h], i) => fit(h, widths[i])).join("  "), widths.map((w) => "─".repeat(w)).join("  "), ...cells.map((c) => c.map((s, i) => fit(s, widths[i])).join("  "))].join("\n");
+}
+
+const out = (args, data, human) => {
+	if (args.json) console.log(JSON.stringify(data, null, 2));
+	else console.log(human());
+};
+
+// ── wrangler ─────────────────────────────────────────────────────────────────
+
+function wranglerBin() {
+	try {
+		const pkg = require.resolve("wrangler/package.json");
+		const { bin } = JSON.parse(readFileSync(pkg, "utf8"));
+		return join(dirname(pkg), typeof bin === "string" ? bin : bin.wrangler);
+	} catch {
+		fail("wrangler isn't installed. Run `npm install` in the doclink folder.");
+	}
+}
+
+/** Runs wrangler; shows its output as it goes and returns it. */
+function wrangler(argv, { input, quiet = false, allowFail = false } = {}) {
+	return new Promise((ok, bad) => {
+		const child = spawn(process.execPath, [wranglerBin(), ...argv], {
+			cwd: CONFIG_DIR,
+			stdio: [input === undefined ? "inherit" : "pipe", "pipe", "pipe"],
+			env: { ...process.env, WRANGLER_SEND_METRICS: "false", FORCE_COLOR: "0" },
+		});
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (d) => {
+			stdout += d;
+			if (!quiet) process.stdout.write(d);
+		});
+		child.stderr.on("data", (d) => {
+			stderr += d;
+			if (!quiet) process.stderr.write(d);
+		});
+		if (input !== undefined) child.stdin.end(input);
+		// Stopping doclink stops wrangler too (otherwise `doclink dev` leaves it running).
+		const stop = (sig) => {
+			child.kill(sig);
+			process.exit(130);
+		};
+		process.once("SIGINT", stop);
+		process.once("SIGTERM", stop);
+		process.once("SIGHUP", stop);
+		child.on("error", bad);
+		child.on("close", (code) => {
+			for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.removeListener(s, stop);
+			if (code !== 0 && !allowFail) bad(new UserError(`wrangler ${argv[0]} ${argv[1] ?? ""} failed (exit ${code}).\n${(stderr || stdout).trim().slice(-800)}`));
+			else ok({ code, stdout, stderr, all: stdout + stderr });
+		});
+	});
+}
+
+/** A wrangler config with absolute paths into this package, so the same install
+ * works from a git clone or from the npx cache. */
+function writeWranglerConfig(cfg, { local = false } = {}) {
+	const conf = {
+		$schema: join(ROOT, "node_modules/wrangler/config-schema.json"),
+		name: cfg.worker,
+		main: join(ROOT, "src/index.ts"),
+		compatibility_date: "2026-03-01",
+		workers_dev: true,
+		assets: { directory: join(ROOT, "public"), binding: "ASSETS", html_handling: "none", not_found_handling: "none" },
+		r2_buckets: [{ binding: "DOCS", bucket_name: cfg.bucket }],
+		d1_databases: [{ binding: "DB", database_name: cfg.database, database_id: local ? "local" : cfg.databaseId, migrations_dir: join(ROOT, "migrations") }],
+		vars: { ALLOWED_ORIGINS: cfg.allowedOrigins || "", SITE_NAME: cfg.siteName || "Shared document" },
+		observability: { logs: { enabled: true } },
+	};
+	if (cfg.domain && !local) conf.routes = [{ pattern: cfg.domain, custom_domain: true }];
+	mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+	const file = local ? join(CONFIG_DIR, "wrangler.dev.json") : WRANGLER_CONFIG;
+	writeFileSync(file, `${JSON.stringify(conf, null, 2)}\n`);
+	return file;
+}
+
+// ── commands ─────────────────────────────────────────────────────────────────
+
+async function cmdInit(args) {
+	const cfg = loadConfig();
+	cfg.worker = args.name || cfg.worker || "doclink";
+	cfg.bucket = args.bucket || cfg.bucket || `${cfg.worker}-files`;
+	cfg.database = args.database || cfg.database || `${cfg.worker}-views`;
+	if (args.domain !== undefined) cfg.domain = args.domain === false ? undefined : String(args.domain).replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+	if (args["site-name"]) cfg.siteName = args["site-name"];
+	if (args["allowed-origins"] !== undefined) cfg.allowedOrigins = String(args["allowed-origins"] || "");
+	mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+
+	console.log(`\nSetting up doclink on your Cloudflare account:\n  Worker   ${cfg.worker}\n  R2       ${cfg.bucket}\n  D1       ${cfg.database}\n  Domain   ${cfg.domain || "(workers.dev)"}\n`);
+
+	step("Checking your Cloudflare login");
+	const who = await wrangler(["whoami"], { quiet: true, allowFail: true });
+	if (who.code !== 0 || /not authenticated|You are not logged in/i.test(who.all)) {
+		console.log("Not logged in. Opening the Cloudflare login in your browser…");
+		await wrangler(["login"]);
+	} else console.log("Logged in.");
+
+	step(`Creating R2 bucket ${cfg.bucket}`);
+	const r2 = await wrangler(["r2", "bucket", "create", cfg.bucket, ...(args.location ? ["--location", args.location] : [])], { quiet: true, allowFail: true });
+	if (r2.code === 0) console.log("Created.");
+	else if (/already exists|already own/i.test(r2.all)) console.log("Already there; using it.");
+	else if (/enable R2|R2 has not been enabled|10042/i.test(r2.all))
+		fail("R2 isn't enabled on this account yet. Turn it on once in the Cloudflare dashboard (R2 → Get started; the free tier needs no payment), then run `doclink init` again.");
+	else fail(`Couldn't create the R2 bucket:\n${r2.all.trim().slice(-600)}`);
+
+	step(`Creating D1 database ${cfg.database}`);
+	const d1 = await wrangler(["d1", "create", cfg.database], { quiet: true, allowFail: true });
+	let id = d1.all.match(/"?database_id"?\s*[:=]\s*"([0-9a-f-]{36})"/i)?.[1];
+	if (!id) {
+		const list = await wrangler(["d1", "list", "--json"], { quiet: true });
+		try {
+			id = JSON.parse(list.stdout.slice(list.stdout.indexOf("["))).find((d) => d.name === cfg.database)?.uuid;
+		} catch {}
+		if (!id) fail(`Couldn't create or find the D1 database:\n${d1.all.trim().slice(-600)}`);
+		console.log("Already there; using it.");
+	} else console.log("Created.");
+	cfg.databaseId = id;
+	const conf = writeWranglerConfig(cfg);
+
+	step("Creating the events table");
+	await wrangler(["d1", "migrations", "apply", cfg.database, "--remote", "-c", conf], { quiet: true, input: "y\n" });
+	console.log("Done.");
+
+	step("Deploying the Worker");
+	const dep = await wrangler(["deploy", "-c", conf]);
+	const devUrl = dep.all.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i)?.[0];
+	cfg.url = cfg.domain ? `https://${cfg.domain}` : devUrl || cfg.url;
+	if (!cfg.url) fail("Deployed, but couldn't see the Worker's address in wrangler's output. Run `doclink init --domain <host>` or set DOCLINK_URL.");
+
+	step("Setting the owner token (DOCLINK_TOKEN)");
+	if (!cfg.token || args["new-token"]) cfg.token = randomBytes(24).toString("base64url");
+	await wrangler(["secret", "put", "DOCLINK_TOKEN", "-c", conf], { input: cfg.token, quiet: true });
+	saveConfig(cfg);
+	console.log(`Saved to ${CONFIG_FILE} (readable only by you).`);
+
+	step("Checking it works");
+	let okay = false;
+	for (let i = 0; i < 12 && !okay; i++) {
+		try {
+			const res = await fetch(`${cfg.url}/api/links`, { headers: { Authorization: `Bearer ${cfg.token}` } });
+			okay = res.ok;
+		} catch {}
+		if (!okay) await new Promise((r) => setTimeout(r, 5000));
+	}
+	if (okay) console.log("The Worker answers.");
+	else console.log(`The Worker didn't answer yet; a new workers.dev address or custom domain can take a minute or two. Try \`doclink links\` shortly.`);
+
+	console.log(`\ndoclink is live at ${cfg.url}\n\nShare a file:   doclink share deck.pdf --title "Our deck"\nSee views:      doclink stats\nOpen dashboard: doclink dashboard\n`);
+}
+
+function step(s) {
+	console.log(`\n▸ ${s}`);
+}
+
+async function cmdDeploy() {
+	const cfg = loadConfig();
+	if (!cfg.databaseId) fail("Run `doclink init` first.");
+	const conf = writeWranglerConfig(cfg);
+	await wrangler(["d1", "migrations", "apply", cfg.database, "--remote", "-c", conf], { input: "y\n" });
+	await wrangler(["deploy", "-c", conf]);
+}
+
+async function cmdShare(args) {
+	const file = args._[0];
+	if (!file) fail("Usage: doclink share <file.pdf|file.mp4> [--title \"…\"] [--slug name] [--no-download]");
+	const path = resolve(file);
+	if (!existsSync(path) || !statSync(path).isFile()) fail(`No such file: ${file}`);
+	const ext = extname(path).toLowerCase();
+	if (!TYPES[ext]) fail(`doclink shares ${Object.keys(TYPES).join(", ")} files; ${basename(path)} is not one.`);
+	const t = target(args);
+	const size = statSync(path).size;
+	const hash = await md5(path);
+	const version = hash.slice(0, 10);
+	// The content hash in the name means a changed file is a new object (old links
+	// keep working) and the edge can cache each version for a month.
+	const name = `${slugify(basename(path, extname(path)), 60)}-${version}${ext === ".m4v" ? ".mp4" : ext}`;
+	const title = String(args.title || basename(path, extname(path)).replace(/[_-]+/g, " ").trim());
+
+	const head = await call(t, "HEAD", `/api/files/${name}`);
+	if (head.status === 200) log(args, `Already uploaded: files/${name}`);
+	else if (size <= HTTP_UPLOAD_LIMIT) {
+		log(args, `Uploading ${basename(path)} (${(size / 1048576).toFixed(1)} MB)…`);
+		await call(t, "PUT", `/api/files/${name}`, readFileSync(path), { "Content-Type": TYPES[ext] });
+	} else {
+		const cfg = loadConfig();
+		if (!cfg.bucket) fail(`${basename(path)} is over 95 MB, which needs wrangler and \`doclink init\` on this machine.`);
+		log(args, `Uploading ${basename(path)} (${(size / 1048576).toFixed(1)} MB) straight to R2 with wrangler…`);
+		mkdirSync(CONFIG_DIR, { recursive: true });
+		await wrangler(["r2", "object", "put", `${cfg.bucket}/files/${name}`, "--file", path, "--content-type", TYPES[ext], "--remote"], { quiet: !!args.json });
+	}
+
+	let slug = args.slug ? String(args.slug) : "";
+	let replaced = false;
+	if (slug) {
+		if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(slug)) fail("--slug must be 3-80 lower-case letters, digits or '-'.");
+		const prior = await fetch(`${t.url}/api/links/${slug}`, { headers: { Authorization: `Bearer ${t.token}` } }).catch(() => null);
+		replaced = prior?.ok ?? false;
+	} else slug = `${slugify(title, 40)}-${randomSuffix()}`;
+
+	const manifest = {
+		title,
+		kind: ext === ".pdf" ? "pdf" : "video",
+		file: `files/${name}?v=${version}`,
+		download: args.download !== false,
+		...(args["download-name"] ? { downloadName: String(args["download-name"]) } : {}),
+		...(args.note ? { note: String(args.note) } : {}),
+	};
+	await call(t, "PUT", `/api/links/${slug}`, JSON.stringify(manifest), { "Content-Type": "application/json" });
+	const url = `${t.url}/${slug}`;
+	out(args, { url, slug, title, file: manifest.file, kind: manifest.kind, replaced }, () => `${replaced ? "Updated" : "Shared"}: ${title}\n${url}`);
+}
+
+function log(args, s) {
+	if (!args.json) console.log(s);
+	else console.error(s);
+}
+
+async function cmdLinks(args) {
+	const t = target(args);
+	const links = await call(t, "GET", "/api/links");
+	out(args, links.map((l) => ({ ...l, url: `${t.url}/${l.slug}` })), () =>
+		links.length
+			? table(links, [
+					["Title", (l) => l.title],
+					["Link", (l) => `${t.url}/${l.slug}`],
+					["Kind", (l) => l.kind],
+					["Created", (l) => when(l.created)],
+				])
+			: "No links yet. Share one with `doclink share <file>`.",
+	);
+}
+
+async function cmdStats(args) {
+	const t = target(args);
+	const q = args.bots ? "&bots=1" : "";
+	const slug = args._[0];
+	if (!slug) {
+		const rows = await call(t, "GET", `/api/stats${q ? `?${q.slice(1)}` : ""}`);
+		return out(args, rows, () =>
+			rows.length
+				? table(rows, [
+						["Link", (r) => r.title || r.slug],
+						["Slug", (r) => r.slug],
+						["Visits", (r) => r.visits],
+						["Time", (r) => dur(r.active_seconds)],
+						["Pages", (r) => `${r.pages_seen}${r.total_pages ? `/${r.total_pages}` : ""}`],
+						["Finished", (r) => (r.completed ? "yes" : "–")],
+						["DLs", (r) => r.downloads || "–"],
+						["Last seen", (r) => when(r.last_seen)],
+						["Where (latest)", (r) => r.where || "–"],
+					])
+				: "No views yet.",
+		);
+	}
+	const d = await call(t, "GET", `/api/stats?slug=${encodeURIComponent(slug)}${q}`);
+	out(args, d, () => {
+		const video = d.link?.kind === "video";
+		const max = Math.max(1, ...d.pages.map((p) => p.seconds));
+		const lines = [`${d.link?.title ?? slug}  ${t.url}/${slug}`, ""];
+		lines.push(`Time per ${video ? "tenth of the video" : "page"} (all visits):`);
+		if (!d.pages.length) lines.push("  no page views yet");
+		for (const p of d.pages) lines.push(`  ${String(p.page).padStart(3)}  ${"█".repeat(Math.max(1, Math.round((p.seconds / max) * 30))).padEnd(30)}  ${dur(p.seconds).padStart(7)}  ${p.views} visit${p.views === 1 ? "" : "s"}`);
+		lines.push("", `Visits (${d.visits.length}):`);
+		lines.push(visitTable(d.visits) || "  none yet");
+		return lines.join("\n");
+	});
+}
+
+function visitTable(visits, withTitle = false) {
+	return table(visits, [
+		...(withTitle ? [["Link", (v) => v.title || v.slug]] : []),
+		["Started", (v) => when(v.started)],
+		["Time", (v) => dur(v.active_seconds)],
+		["Pages", (v) => `${v.pages_seen}${v.total_pages ? `/${v.total_pages}` : ""}`],
+		["Path", (v) => v.path.join("→") || "–"],
+		["Done", (v) => (v.completed ? "yes" : "–")],
+		["DL", (v) => v.downloads || "–"],
+		["Where", (v) => place(v)],
+		["Device", (v) => v.device],
+	]);
+}
+
+async function cmdVisits(args) {
+	const t = target(args);
+	const p = new URLSearchParams({ since: sinceIso(args.since, 7 * 1440) });
+	if (args.slug) p.set("slug", args.slug);
+	if (args.limit) p.set("limit", args.limit);
+	if (args.bots) p.set("bots", "1");
+	const visits = await call(t, "GET", `/api/visits?${p}`);
+	out(args, visits, () => visitTable(visits, true) || "No visits in that window.");
+}
+
+async function cmdUnshare(args) {
+	const slug = args._[0];
+	if (!slug) fail("Usage: doclink unshare <slug>");
+	const t = target(args);
+	await call(t, "DELETE", `/api/links/${slug}`);
+	out(args, { slug, deleted: true }, () => `Link ${t.url}/${slug} is off. (Its file and its view history are kept.)`);
+}
+
+async function cmdWatch(args) {
+	const t = target(args);
+	const every = parseDuration(args.every, 15);
+	if (every < MIN_POLL_MINUTES) fail(`--every must be at least ${MIN_POLL_MINUTES}m: each poll reads from D1, and short intervals use up its free daily reads.`);
+	const idle = parseDuration(args.idle, 10);
+	const stateFile = join(CONFIG_DIR, "watch-seen.json");
+	let seen = new Set();
+	try {
+		seen = new Set(JSON.parse(readFileSync(stateFile, "utf8")));
+	} catch {}
+	const first = args.since ? sinceIso(args.since, 60) : new Date(Date.now() - (every + idle + 60) * 60_000).toISOString();
+	let since = first;
+	const once = async () => {
+		const visits = await call(t, "GET", `/api/visits?since=${encodeURIComponent(since)}&limit=1000`);
+		const cutoff = Date.now() - idle * 60_000;
+		// A visit is finished once it has been quiet for --idle minutes.
+		const done = visits.filter((v) => !seen.has(v.visit) && Date.parse(v.last_seen) <= cutoff).reverse();
+		for (const v of done) {
+			seen.add(v.visit);
+			if (args.json) console.log(JSON.stringify({ ...v, url: `${t.url}/${v.slug}` }));
+			else console.log(`${when(v.last_seen)}  ${v.title || v.slug}: ${dur(v.active_seconds)}, ${v.pages_seen}${v.total_pages ? `/${v.total_pages}` : ""} pages${v.completed ? ", finished" : ""}${v.downloads ? ", downloaded" : ""} · ${place(v)} · ${v.device}`);
+			if (args.exec) await runHook(String(args.exec), { ...v, url: `${t.url}/${v.slug}` });
+		}
+		writeFileSync(stateFile, JSON.stringify([...seen].slice(-5000)));
+		// Next time, look back far enough to see visits still open now.
+		since = new Date(Date.now() - (every + idle + 60) * 60_000).toISOString();
+	};
+	await once();
+	if (args.once) return;
+	log(args, `Watching for finished visits every ${every} min (Ctrl-C to stop).`);
+	setInterval(() => once().catch((e) => console.error(e.message)), every * 60_000);
+}
+
+function runHook(cmd, visit) {
+	return new Promise((ok) => {
+		const child = spawn(cmd, { shell: true, stdio: ["pipe", "inherit", "inherit"], env: { ...process.env, DOCLINK_VISIT: JSON.stringify(visit) } });
+		child.stdin.end(JSON.stringify(visit));
+		child.on("close", ok);
+		child.on("error", ok);
+	});
+}
+
+async function cmdDashboard(args) {
+	const t = target(args);
+	const url = `${t.url}/stats#token=${encodeURIComponent(t.token)}`;
+	const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
+	if (args.print) return console.log(url);
+	spawn(opener, [url], { shell: process.platform === "win32", stdio: "ignore", detached: true }).unref();
+	console.log(`Opened ${t.url}/stats in your browser.`);
+}
+
+function cmdToken(args) {
+	const { token } = target(args);
+	process.stdout.write(`${token}\n`);
+}
+
+function cmdConfig(args) {
+	const cfg = loadConfig();
+	const url = args.url || process.env.DOCLINK_URL || cfg.url;
+	const info = { url: url || null, worker: cfg.worker || null, bucket: cfg.bucket || null, database: cfg.database || null, domain: cfg.domain || null, token: process.env.DOCLINK_TOKEN || cfg.token ? "set" : "missing", configFile: CONFIG_FILE };
+	out(args, info, () => Object.entries(info).map(([k, v]) => `${k.padEnd(11)}${v ?? "–"}`).join("\n"));
+}
+
+async function cmdDev(args) {
+	// Runs the Worker locally (wrangler dev) with local R2 and D1 under the config
+	// folder. Point the CLI at it with DOCLINK_URL=http://localhost:8787 DOCLINK_TOKEN=dev.
+	const port = String(args.port || 8787);
+	const token = String(args["dev-token"] || "dev-token-change-me");
+	const cfg = { worker: "doclink-dev", bucket: "doclink-files", database: "doclink-views", siteName: "Shared document" };
+	const conf = writeWranglerConfig(cfg, { local: true });
+	const state = resolve(args.persist || join(CONFIG_DIR, "dev-state"));
+	await wrangler(["d1", "migrations", "apply", cfg.database, "--local", "--persist-to", state, "-c", conf], { input: "y\n", quiet: true });
+	console.log(`Local doclink on http://localhost:${port}  (DOCLINK_URL=http://localhost:${port} DOCLINK_TOKEN=${token})`);
+	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCLINK_TOKEN:${token}`]);
+}
+
+async function cmdInstallSkill(args) {
+	const src = join(ROOT, "skills/doclink");
+	if (!existsSync(join(src, "SKILL.md"))) fail("Run this from the doclink package (skills/doclink is missing).");
+	const build = (dest, withToken) => {
+		rmSync(dest, { recursive: true, force: true });
+		mkdirSync(join(dest, "scripts"), { recursive: true });
+		copyFileSync(join(src, "SKILL.md"), join(dest, "SKILL.md"));
+		copyFileSync(fileURLToPath(import.meta.url), join(dest, "scripts/doclink.mjs"));
+		chmodSync(join(dest, "scripts/doclink.mjs"), 0o755);
+		if (withToken) {
+			const t = target(args);
+			writeFileSync(join(dest, "config.json"), `${JSON.stringify({ url: t.url, token: t.token }, null, 2)}\n`, { mode: 0o600 });
+		}
+	};
+	const done = [];
+	if (args.zip) {
+		const zipPath = resolve(String(args.zip === true ? "doclink-skill.zip" : args.zip));
+		const tmp = join(CONFIG_DIR, "skill-build");
+		build(join(tmp, "doclink"), !!args["with-token"]);
+		rmSync(zipPath, { force: true });
+		await new Promise((ok, bad) => {
+			const z = spawn("zip", ["-qr", zipPath, "doclink"], { cwd: tmp, stdio: "inherit" });
+			z.on("error", () => bad(new UserError("`zip` isn't installed; zip the folder " + join(tmp, "doclink") + " yourself.")));
+			z.on("close", (c) => (c === 0 ? ok() : bad(new UserError(`zip failed (${c})`))));
+		});
+		rmSync(tmp, { recursive: true, force: true });
+		done.push(`${zipPath}  (upload in Claude: Settings → Capabilities → Skills${args["with-token"] ? "; it contains your token, so keep it private" : ""})`);
+	}
+	const dests = [];
+	if (args.dest) dests.push(resolve(String(args.dest)));
+	if (args.claude || (!args.zip && !args.dest && !args.codex)) dests.push(join(homedir(), ".claude/skills/doclink"));
+	if (args.codex || (!args.zip && !args.dest && !args.claude && existsSync(join(homedir(), ".codex")))) dests.push(join(homedir(), ".codex/skills/doclink"));
+	for (const d of dests) {
+		build(d, false);
+		done.push(d);
+	}
+	console.log(`Installed the doclink skill:\n  ${done.join("\n  ")}`);
+}
+
+const HELP = `doclink ${VERSION}: tracked links for PDFs and videos, on your own Cloudflare account
+
+Setup
+  doclink init [--name doclink] [--domain docs.example.com] [--location wnam]
+               creates the R2 bucket and D1 database, deploys the Worker, sets the token
+  doclink deploy                 redeploy after an update
+  doclink dev [--port 8787]      run it locally with wrangler dev
+
+Share
+  doclink share <file> [--title "…"] [--slug name] [--no-download] [--download-name "…"] [--note "…"]
+               upload a PDF/MP4/WebM/MOV and print its link (--slug of an existing link replaces its file)
+  doclink links                  every link
+  doclink unshare <slug>         turn a link off
+
+Views
+  doclink stats                  one row per link: visits, time, pages, where
+  doclink stats <slug>           time per page and every visit of one link
+  doclink visits [--since 24h] [--slug s]   recent visits, newest first
+  doclink watch [--every 15m] [--idle 10m] [--exec "cmd"] [--once]
+               print each visit once it has finished (poll ≥ ${MIN_POLL_MINUTES}m; --exec gets the visit as JSON on stdin)
+  doclink dashboard              open the views page in your browser
+
+Other
+  doclink config                 where doclink points (never prints the token)
+  doclink token                  print the owner token (keep it private)
+  doclink install-skill [--claude] [--codex] [--dest dir] [--zip file.zip [--with-token]]
+               install the Agent Skill for Claude Code (~/.claude/skills) and Codex (~/.codex/skills),
+               or zip it for upload to Claude.ai / the desktop app
+
+Every command takes --json, and --url / --token (or DOCLINK_URL / DOCLINK_TOKEN).
+Config: ${CONFIG_FILE}`;
+
+const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, "install-skill": cmdInstallSkill };
+
+async function run() {
+	const [cmd, ...rest] = process.argv.slice(2);
+	if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") return console.log(HELP);
+	if (cmd === "--version" || cmd === "-v" || cmd === "version") return console.log(VERSION);
+	const fn = COMMANDS[cmd];
+	if (!fn) fail(`Unknown command "${cmd}". Run \`doclink help\`.`);
+	await fn(parseArgs(rest));
+}
+
+run().catch((err) => {
+	if (err instanceof UserError) {
+		console.error(`doclink: ${err.message}`);
+		process.exit(1);
+	}
+	console.error(err);
+	process.exit(1);
+});
