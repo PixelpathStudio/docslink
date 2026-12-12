@@ -241,7 +241,9 @@ function writeWranglerConfig(cfg, { local = false } = {}) {
 		name: cfg.worker,
 		main: join(ROOT, "src/index.ts"),
 		compatibility_date: "2026-03-01",
-		workers_dev: true,
+		// On your own domain the workers.dev address isn't needed, and a brand-new
+		// account would first have to pick a workers.dev subdomain.
+		workers_dev: !(cfg.domain && !local),
 		assets: { directory: join(ROOT, "public"), binding: "ASSETS", html_handling: "none", not_found_handling: "none" },
 		r2_buckets: [{ binding: "DOCS", bucket_name: cfg.bucket }],
 		d1_databases: [{ binding: "DB", database_name: cfg.database, database_id: local ? "local" : cfg.databaseId, migrations_dir: join(ROOT, "migrations") }],
@@ -280,7 +282,13 @@ async function cloudflareZone(host) {
 		const name = parts.slice(i).join(".");
 		try {
 			const ns = (await dns.resolveNs(name)).map((n) => n.toLowerCase());
-			if (ns.length) return { apex: name, ns, onCloudflare: ns.some((n) => n.endsWith(".ns.cloudflare.com")) };
+			if (ns.length) {
+				// Mail for the domain today: Cloudflare Email Routing would replace these
+				// MX records, so a domain that already gets email elsewhere should use Resend.
+				const mx = (await dns.resolveMx(name).catch(() => [])).map((m) => m.exchange.toLowerCase());
+				const mailElsewhere = mx.length > 0 && !mx.every((m) => m.endsWith(".mx.cloudflare.net"));
+				return { apex: name, ns, onCloudflare: ns.some((n) => n.endsWith(".ns.cloudflare.com")), mx, mailElsewhere };
+			}
 		} catch {}
 	}
 	return { apex: null, ns: [], onCloudflare: false };
@@ -328,6 +336,7 @@ async function cmdDoctor(args) {
 			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `doclink init`"}`,
 			...(report.alerts ? [`Alerts      ${report.alerts.to.length && report.alerts.on !== "off" ? `${report.alerts.on} → ${report.alerts.to.join(", ")}` : "none set"}; email ${report.alerts.emailReady ? "ready" : `not ready (${report.alerts.emailIssue})`}`] : []),
 			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : "NOT on Cloudflare DNS"}`] : []),
+			...(report.domainCheck?.mailElsewhere ? [`Mail        ${report.domainCheck.apex} already receives email (${report.domainCheck.mx[0]}): send alerts with Resend, not Cloudflare Email Routing`] : []),
 		].join("\n"),
 	);
 }
@@ -338,21 +347,29 @@ async function cmdInit(args) {
 	cfg.bucket = args.bucket || cfg.bucket || `${cfg.worker}-files`;
 	cfg.database = args.database || cfg.database || `${cfg.worker}-views`;
 	if (args.domain !== undefined) cfg.domain = args.domain === false ? undefined : String(args.domain).replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-	if (args["site-name"]) cfg.siteName = args["site-name"];
+	if (args["site-name"]) cfg.siteName = String(args["site-name"]);
+	else if (!cfg.siteName && cfg.domain) {
+		// "docs.acme.com" → "Acme": what readers see in tab titles and link previews.
+		const parts = cfg.domain.split(".");
+		const name = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
+		cfg.siteName = name.charAt(0).toUpperCase() + name.slice(1);
+	}
 	if (args["allowed-origins"] !== undefined) cfg.allowedOrigins = String(args["allowed-origins"] || "");
 	if (args.account) cfg.accountId = String(args.account);
 	if (cfg.accountId) process.env.CLOUDFLARE_ACCOUNT_ID = cfg.accountId;
 	mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-
 	if (cfg.domain && !args["skip-dns-check"]) {
 		const zone = await cloudflareZone(cfg.domain);
 		if (!zone.onCloudflare)
 			fail(
 				`${zone.apex || cfg.domain} doesn't use Cloudflare for DNS${zone.ns.length ? ` (its nameservers: ${zone.ns.join(", ")})` : ""}, so Cloudflare can't create ${cfg.domain}.\n` +
 					`Either add ${zone.apex || "the domain"} to Cloudflare (dash.cloudflare.com → Add a domain, then change the nameservers at your registrar; free) and run init again,\n` +
-					"or run `doclink init` without --domain to use a free workers.dev address.",
+					"or run `doclink init --no-domain` to use a free workers.dev address.",
 			);
 	}
+	// Keep the choices (once the domain is known to work), so running init again
+	// after a later problem needs no flags.
+	saveConfig(cfg);
 
 	console.log(`\nSetting up doclink on your Cloudflare account:\n  Worker   ${cfg.worker}\n  R2       ${cfg.bucket}\n  D1       ${cfg.database}\n  Domain   ${cfg.domain || "(workers.dev)"}\n`);
 
@@ -380,7 +397,7 @@ async function cmdInit(args) {
 	if (r2.code === 0) console.log("Created.");
 	else if (/already exists|already own/i.test(r2.all)) console.log("Already there; using it.");
 	else if (/enable R2|R2 has not been enabled|10042/i.test(r2.all))
-		fail("R2 isn't enabled on this account yet. Turn it on once in the Cloudflare dashboard (R2 → Get started; the free tier needs no payment), then run `doclink init` again.");
+		fail("R2 (file storage) isn't switched on for this account yet. Open dash.cloudflare.com → R2 Object Storage → Get started / Purchase R2 once. Cloudflare may ask for a payment method; the free tier (10 GB) costs nothing. Then run `doclink init` again.");
 	else fail(`Couldn't create the R2 bucket:\n${r2.all.trim().slice(-600)}`);
 
 	step(`Creating D1 database ${cfg.database}`);
@@ -402,7 +419,16 @@ async function cmdInit(args) {
 	console.log("Done.");
 
 	step("Deploying the Worker");
-	const dep = await wrangler(["deploy", "-c", conf]);
+	const dep = await wrangler(["deploy", "-c", conf], { allowFail: true });
+	if (dep.code !== 0) {
+		if (/workers\.dev subdomain|register a workers\.dev|onboard/i.test(dep.all))
+			fail(
+				"This Cloudflare account has no workers.dev address yet. Open dash.cloudflare.com → Workers & Pages once (Cloudflare asks you to pick a subdomain, e.g. acme.workers.dev), then run `doclink init` again. Or use your own domain: `doclink init --domain docs.yourdomain.com`.",
+			);
+		if (/custom domain|zone|hostname/i.test(dep.all) && cfg.domain)
+			fail(`Cloudflare couldn't put the Worker on ${cfg.domain}. Check the domain is in this Cloudflare account (dash.cloudflare.com → Websites) and that nothing else already uses ${cfg.domain} (an existing DNS record must be removed first). Then run \`doclink init\` again.\n${dep.all.trim().slice(-400)}`);
+		fail(`Deploying failed:\n${dep.all.trim().slice(-800)}`);
+	}
 	const devUrl = dep.all.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i)?.[0];
 	cfg.url = cfg.domain ? `https://${cfg.domain}` : devUrl || cfg.url;
 	if (!cfg.url) fail("Deployed, but couldn't see the Worker's address in wrangler's output. Run `doclink init --domain <host>` or set DOCLINK_URL.");
@@ -487,22 +513,37 @@ async function cmdShare(args) {
 	for (const recipient of recipients.length ? recipients : [null]) {
 		let slug = args.slug ? String(args.slug) : "";
 		let replaced = false;
+		let prior = null;
 		if (slug) {
 			if (!/^[a-z0-9][a-z0-9-]{2,79}$/.test(slug)) fail("--slug must be 3-80 lower-case letters, digits or '-'.");
-			const prior = await fetch(`${t.url}/api/links/${slug}`, { headers: { Authorization: `Bearer ${t.token}` } }).catch(() => null);
-			replaced = prior?.ok ?? false;
+			const res = await fetch(`${t.url}/api/links/${slug}`, { headers: { Authorization: `Bearer ${t.token}` } }).catch(() => null);
+			if (res?.ok) prior = await res.json();
+			else if (!args.create) fail(`There's no link "${slug}" to update (see \`doclink links\`). Add --create to make a new link with that name.`);
+			replaced = !!prior;
 		} else
-			slug = recipient
-				? `${slugify(recipient.split(/[,(]/)[0], 20)}-${slugify(title, 30)}-${randomSuffix()}`
-				: `${slugify(title, 40)}-${randomSuffix()}`;
-		const manifest = { ...base, ...(recipient ? { recipient } : {}) };
+			// Personal links never carry the person's name: a forwarded link shouldn't
+			// say who it was meant for.
+			slug = `${slugify(title, 40)}-${randomSuffix(recipient ? 8 : 6)}`;
+		// Swapping the file behind an existing link keeps everything about the link
+		// (who it's for, title, download, note) unless a flag says otherwise.
+		const manifest = prior
+			? {
+					...base,
+					title: args.title ? title : (prior.title ?? title),
+					download: args.download === undefined ? prior.download !== false : args.download !== false,
+					...(args["download-name"] ? {} : prior.downloadName ? { downloadName: prior.downloadName } : {}),
+					...(args.note ? {} : prior.note ? { note: prior.note } : {}),
+					...(recipient ? { recipient } : prior.recipient ? { recipient: prior.recipient } : {}),
+					created: prior.created,
+				}
+			: { ...base, ...(recipient ? { recipient } : {}) };
 		await call(t, "PUT", `/api/links/${slug}`, JSON.stringify(manifest), { "Content-Type": "application/json" });
-		results.push({ url: `${t.url}/${slug}`, slug, title, recipient, file: manifest.file, kind: manifest.kind, replaced });
+		results.push({ url: `${t.url}/${slug}`, slug, title: manifest.title, recipient: manifest.recipient ?? null, file: manifest.file, kind: manifest.kind, replaced });
 	}
 	out(args, recipients.length ? results : results[0], () =>
 		recipients.length
 			? `Shared: ${title}, ${results.length} personal link${results.length === 1 ? "" : "s"}\n${results.map((r) => `  ${r.recipient}: ${r.url}`).join("\n")}`
-			: `${results[0].replaced ? "Updated" : "Shared"}: ${title}\n${results[0].url}`,
+			: `${results[0].replaced ? "Updated (same link, new file)" : "Shared"}: ${results[0].title}${results[0].recipient ? ` (for ${results[0].recipient})` : ""}\n${results[0].url}`,
 	);
 }
 
@@ -645,7 +686,12 @@ async function cmdAlerts(args) {
 	const sub = args._[0];
 	if (sub === "test") {
 		const r = await call(t, "POST", "/api/alerts/test", JSON.stringify(args.to ? { to: String(args.to) } : {}), { "Content-Type": "application/json" });
-		return out(args, r, () => `Test email sent to ${r.to.join(", ")}. Check the inbox (and spam).`);
+		return out(args, r, () =>
+			[
+				`Test email sent to ${r.to.join(", ")}. Check the inbox (and spam).`,
+				...(r.failed?.length ? [`Not sent to: ${r.failed.join("; ")}`, "With Cloudflare Email Routing, each address must be added and verified under Email Routing → Destination addresses."] : []),
+			].join("\n"),
+		);
 	}
 	if (sub === "run") {
 		const r = await call(t, "POST", "/api/alerts/run");
@@ -671,6 +717,30 @@ async function cmdAlerts(args) {
 	);
 }
 
+/** Reads a line from the terminal without showing it. */
+function askHidden(prompt) {
+	return new Promise((ok) => {
+		process.stdout.write(prompt);
+		const stdin = process.stdin;
+		stdin.setRawMode(true);
+		stdin.resume();
+		stdin.setEncoding("utf8");
+		let value = "";
+		const onData = (ch) => {
+			if (ch === "\r" || ch === "\n" || ch === "\u0004") {
+				stdin.setRawMode(false);
+				stdin.pause();
+				stdin.removeListener("data", onData);
+				process.stdout.write("\n");
+				ok(value.trim());
+			} else if (ch === "\u0003") process.exit(130);
+			else if (ch === "\u007f") value = value.slice(0, -1);
+			else value += ch;
+		};
+		stdin.on("data", onData);
+	});
+}
+
 /** How alert emails are sent:
  *   doclink email --provider cloudflare --from alerts@acme.com   (Cloudflare Email Routing: free, domain on Cloudflare)
  *   doclink email --provider resend --from alerts@acme.com [--key re_…]   (key also read from RESEND_API_KEY or stdin) */
@@ -681,6 +751,13 @@ async function cmdEmail(args) {
 	const cfg = loadConfig();
 	const from = args.from ? String(args.from) : undefined;
 	if (provider !== "none" && !from) fail("Add --from with the sender address, e.g. --from alerts@yourdomain.com (or \"Acme docs <alerts@yourdomain.com>\").");
+	if (provider === "cloudflare" && !args.force) {
+		const zone = await cloudflareZone(((from || "").match(/@([^>\s]+)/)?.[1] || "").toLowerCase());
+		if (zone.mailElsewhere)
+			fail(
+				`${zone.apex} already receives email (${zone.mx[0]}). Turning on Cloudflare Email Routing would replace those mail records and stop that mail. Use Resend instead: doclink email --provider resend --from ${from}  (or add --force if you're sure).`,
+			);
+	}
 	if (provider === "cloudflare" || (cfg.emailProvider === "cloudflare" && provider !== "cloudflare")) {
 		if (!cfg.databaseId) fail("Changing the email binding needs this machine's `doclink init` (it redeploys the Worker).");
 		cfg.emailProvider = provider === "cloudflare" ? "cloudflare" : undefined;
@@ -691,6 +768,7 @@ async function cmdEmail(args) {
 	if (provider === "resend") {
 		let key = args.key ? String(args.key) : process.env.RESEND_API_KEY || "";
 		if (!key && !process.stdin.isTTY) key = readFileSync(0, "utf8").trim();
+		if (!key && process.stdin.isTTY) key = await askHidden("Paste your Resend API key (it won't be shown): ");
 		if (key) {
 			if (!cfg.databaseId) fail("Setting the Resend key needs this machine's `doclink init`. Or add RESEND_API_KEY as a Worker secret in the Cloudflare dashboard.");
 			step("Saving the Resend key as a Worker secret (RESEND_API_KEY)");
@@ -797,14 +875,14 @@ const HELP = `doclink ${VERSION}: tracked links for PDFs and videos, on your own
 
 Setup
   doclink doctor [--domain docs.example.com]   what setup needs / what is done (with --json for agents)
-  doclink init [--domain docs.example.com] [--account <id>] [--name doclink] [--location wnam]
+  doclink init [--domain docs.example.com | --no-domain] [--site-name "Acme"] [--account <id>] [--name doclink] [--location wnam]
                logs in to Cloudflare if needed, creates the R2 bucket and D1 database,
                deploys the Worker, sets the token
   doclink deploy                 redeploy after an update
   doclink dev [--port 8787]      run it locally with wrangler dev
 
 Share
-  doclink share <file> [--title "…"] [--for "Jane, Acme; Raj, Beta"] [--slug name] [--no-download] [--download-name "…"] [--note "…"]
+  doclink share <file> [--title "…"] [--for "Jane, Acme; Raj, Beta"] [--slug existing-link] [--no-download] [--download-name "…"] [--note "…"]
                upload a PDF/MP4/WebM/MOV and print its link: one common link, or with --for one personal
                link per person (";"-separated). --slug of an existing link replaces its file
   doclink links                  every link

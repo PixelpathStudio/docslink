@@ -137,15 +137,37 @@ function b64(s: string): string {
 	return btoa(bin).replace(/.{76}/g, "$&\r\n");
 }
 
+/** RFC 2047 encoded words, each within the 75-character limit. */
 function encodeHeader(s: string): string {
-	return /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64(s).replace(/\r\n/g, "")}?=`;
+	if (/^[\x20-\x7e]*$/.test(s)) return s;
+	const words: string[] = [];
+	let chunk = "";
+	for (const ch of s) {
+		// 45 UTF-8 bytes encode to 60 base64 characters: one word stays under 75.
+		if (new TextEncoder().encode(chunk + ch).length > 45) {
+			words.push(chunk);
+			chunk = "";
+		}
+		chunk += ch;
+	}
+	if (chunk) words.push(chunk);
+	return words.map((w) => `=?UTF-8?B?${b64(w).replace(/\r\n/g, "")}?=`).join("\r\n ");
+}
+
+/** "Acme, Inc <a@b.com>" or "Jörg <a@b.com>" as a valid From header. */
+function encodeAddress(from: string): string {
+	const m = from.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
+	if (!m || !m[1]) return from.trim();
+	const name = m[1].trim();
+	if (/^[\x20-\x7e]*$/.test(name)) return `"${name.replace(/["\\]/g, "")}" <${m[2]}>`;
+	return `${encodeHeader(name)} <${m[2]}>`;
 }
 
 function rawMessage(from: string, to: string, subject: string, text: string, html: string): string {
 	const boundary = `b-${crypto.randomUUID()}`;
 	const domain = (from.match(/@([^>\s]+)/)?.[1] ?? "doclink.local").trim();
 	return [
-		`From: ${from}`,
+		`From: ${encodeAddress(from)}`,
 		`To: ${to}`,
 		`Subject: ${encodeHeader(subject)}`,
 		`Date: ${new Date().toUTCString()}`,
@@ -175,21 +197,31 @@ export async function sendEmail(
 	subject: string,
 	text: string,
 	html: string,
-): Promise<void> {
+): Promise<string[]> {
 	const status = emailStatus(env, s);
 	if (!status.ready) throw new Error(status.reason);
-	const fromAddr = s.email.from.match(/<([^>]+)>$/)?.[1] ?? s.email.from;
-	if (s.email.provider === "cloudflare") {
-		for (const rcpt of to)
-			await env.EMAIL!.send(new EmailMessage(fromAddr, rcpt, rawMessage(s.email.from, rcpt, subject, text, html)));
-		return;
+	const fromAddr = s.email.from.match(/<([^>]+)>\s*$/)?.[1] ?? s.email.from;
+	// One message per recipient, so one bad address (e.g. not yet verified in
+	// Email Routing) doesn't stop the others. Throws only if none went out.
+	const failures: string[] = [];
+	for (const rcpt of to) {
+		try {
+			if (s.email.provider === "cloudflare")
+				await env.EMAIL!.send(new EmailMessage(fromAddr, rcpt, rawMessage(s.email.from, rcpt, subject, text, html)));
+			else {
+				const res = await fetch("https://api.resend.com/emails", {
+					method: "POST",
+					headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+					body: JSON.stringify({ from: s.email.from, to: [rcpt], subject, text, html }),
+				});
+				if (!res.ok) throw new Error(`Resend said ${res.status}: ${(await res.text()).slice(0, 300)}`);
+			}
+		} catch (err) {
+			failures.push(`${rcpt}: ${String((err as Error).message ?? err)}`);
+		}
 	}
-	const res = await fetch("https://api.resend.com/emails", {
-		method: "POST",
-		headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-		body: JSON.stringify({ from: s.email.from, to, subject, text, html }),
-	});
-	if (!res.ok) throw new Error(`Resend said ${res.status}: ${(await res.text()).slice(0, 300)}`);
+	if (failures.length === to.length) throw new Error(failures.join("; "));
+	return failures;
 }
 
 // ── the alert itself ─────────────────────────────────────────────────────────
@@ -303,18 +335,21 @@ export async function runAlerts(
 	if (!status.ready) return { sent: 0, skipped: status.reason, errors: [] };
 
 	const stateObj = await env.DOCS.get(STATE_KEY);
-	const state = (stateObj ? await stateObj.json().catch(() => ({})) : {}) as { lastEvent?: string };
+	const state = (stateObj ? await stateObj.json().catch(() => ({})) : {}) as { lastEvent?: string; failed?: boolean };
 	// Nothing new since last time: one indexed single-row read, then stop.
 	const latest = await env.DB.prepare("SELECT ts FROM events ORDER BY ts DESC LIMIT 1")
 		.first<{ ts: string }>()
 		.catch(() => null);
 	const idleMs = s.alerts.idleMinutes * 60_000;
-	if (!latest || (state.lastEvent === latest.ts && s.alerts.on === "opened")) return { sent: 0, skipped: "no new views", errors: [] };
-	if (state.lastEvent === latest.ts && Date.parse(latest.ts) < now - idleMs - 30 * 60_000)
+	// After a failed send, keep looking until it goes out (within the look-back).
+	if (!latest || (state.lastEvent === latest.ts && s.alerts.on === "opened" && !state.failed))
+		return { sent: 0, skipped: "no new views", errors: [] };
+	if (state.lastEvent === latest.ts && !state.failed && Date.parse(latest.ts) < now - idleMs - 30 * 60_000)
 		return { sent: 0, skipped: "no new views", errors: [] };
 
 	// Look back far enough to see visits that went quiet since the last run.
-	const since = new Date(now - idleMs - 60 * 60_000).toISOString();
+	// Failed sends are retried for up to 6 hours.
+	const since = new Date(now - idleMs - (state.failed ? 6 * 60 : 60) * 60_000).toISOString();
 	const visits = await visitsSince(since);
 	const due = visits.filter(
 		(v) =>
@@ -323,6 +358,7 @@ export async function runAlerts(
 	);
 	const errors: string[] = [];
 	let sent = 0;
+	let failed = false;
 	if (due.length) {
 		await env.DB.exec(
 			"CREATE TABLE IF NOT EXISTS alerts_sent (visit TEXT NOT NULL, kind TEXT NOT NULL, sent_at TEXT NOT NULL, PRIMARY KEY (visit, kind))",
@@ -335,14 +371,18 @@ export async function runAlerts(
 			if (!claim.meta.changes) continue;
 			const mail = visitEmail(v, s.alerts.on === "opened", s.publicUrl, env.SITE_NAME || "doclink");
 			try {
-				await sendEmail(env, s, s.alerts.to, mail.subject, mail.text, mail.html);
+				// Some addresses failing still counts as sent: retrying would email the
+				// others again. Those failures are reported (alerts run / logs).
+				const partial = await sendEmail(env, s, s.alerts.to, mail.subject, mail.text, mail.html);
+				errors.push(...partial);
 				sent++;
 			} catch (err) {
 				errors.push(String((err as Error).message ?? err));
+				failed = true;
 				await env.DB.prepare("DELETE FROM alerts_sent WHERE visit = ? AND kind = ?").bind(v.visit, s.alerts.on).run();
 			}
 		}
 	}
-	await env.DOCS.put(STATE_KEY, JSON.stringify({ lastEvent: latest.ts, lastRun: new Date(now).toISOString() }));
+	await env.DOCS.put(STATE_KEY, JSON.stringify({ lastEvent: latest.ts, lastRun: new Date(now).toISOString(), failed }));
 	return { sent, skipped: null, errors };
 }

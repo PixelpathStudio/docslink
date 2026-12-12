@@ -132,16 +132,13 @@ async function serveObject(
 		return new Response(null, { status: 200, headers });
 	}
 	const inm = request.headers.get("If-None-Match");
-	const object = await env.DOCS.get(key, {
-		...(parsed ? { range: parsed } : {}),
-		...(inm
-			? {
-					onlyIf: {
-						etagDoesNotMatch: inm.replace(/^W\//, "").replace(/"/g, ""),
-					},
-				}
-			: {}),
-	});
+	let object: R2ObjectBody | R2Object | null;
+	try {
+		object = await getRange(env, key, parsed, inm);
+	} catch {
+		// R2 rejects a range past the end of the file: answer 416 like a server should.
+		return rangeNotSatisfiable(env, key, cors);
+	}
 	if (object === null) return respond("Not found", 404, cors);
 	const headers = objectHeaders(object, cors, cacheControl);
 	if (!("body" in object)) return new Response(null, { status: 304, headers });
@@ -169,6 +166,25 @@ async function serveObject(
 	}
 	headers.set("Content-Length", String(size));
 	return new Response(object.body, { status: 200, headers });
+}
+
+/** One R2 get for a range; a length running past the end is clamped by
+ * retrying from the object's size. */
+async function getRange(
+	env: Env,
+	key: string,
+	range: { offset: number; length?: number } | { suffix: number } | null,
+	inm: string | null,
+): Promise<R2ObjectBody | R2Object | null> {
+	const onlyIf = inm ? { etagDoesNotMatch: inm.replace(/^W\//, "").replace(/"/g, "") } : undefined;
+	try {
+		return await env.DOCS.get(key, { ...(range ? { range } : {}), ...(onlyIf ? { onlyIf } : {}) });
+	} catch (err) {
+		if (!range || !("offset" in range) || range.length === undefined) throw err;
+		const meta = await env.DOCS.head(key);
+		if (!meta || range.offset >= meta.size) throw err;
+		return env.DOCS.get(key, { range: { offset: range.offset }, ...(onlyIf ? { onlyIf } : {}) });
+	}
 }
 
 function objectHeaders(
@@ -566,7 +582,7 @@ async function visitsFeed(
 	const { results } = await withSchema(env, () =>
 		env.DB.prepare(
 			`SELECT ts, slug, visit, event, page, seconds, total_pages, country, region, city, device
-			 FROM events WHERE ${where.join(" AND ")} ORDER BY ts, id LIMIT 50000`,
+			 FROM events WHERE ${where.join(" AND ")} ORDER BY ts DESC, id DESC LIMIT 50000`,
 		)
 			.bind(...binds)
 			.all<EventRow>(),
@@ -589,6 +605,8 @@ async function visitsFeed(
 		device: string | null;
 	};
 	const visits = new Map<string, Visit>();
+	// Newest 50k rows (so busy links keep their latest visits), read oldest first.
+	results.reverse();
 	for (const r of results) {
 		let v = visits.get(r.visit);
 		if (!v) {
@@ -880,7 +898,7 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 		const to = body.to ? [String(body.to)] : settings.alerts.to;
 		if (!to.length) return json({ error: "Add at least one alert address first" }, 400);
 		try {
-			await sendEmail(
+			const failures = await sendEmail(
 				env,
 				settings,
 				to,
@@ -888,7 +906,7 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 				`This is a test from ${env.SITE_NAME || "doclink"} at ${url.origin}. Alerts will look like this when someone reads a link.`,
 				`<p style="font:14px -apple-system,sans-serif">This is a test from <b>${escapeHtml(env.SITE_NAME || "doclink")}</b> at ${escapeHtml(url.origin)}.<br>Alerts arrive like this when someone reads one of your links.</p>`,
 			);
-			return json({ sent: true, to });
+			return json({ sent: true, to: to.filter((t) => !failures.some((f) => f.startsWith(`${t}:`))), failed: failures });
 		} catch (err) {
 			return json({ error: String((err as Error).message ?? err) }, 502);
 		}

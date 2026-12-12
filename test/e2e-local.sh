@@ -67,13 +67,16 @@ pass "re-share to an existing slug"
 PERS=$($CLI share "$WORK/Quarterly Review.pdf" --title "Quarterly review" --for "Jane Doe, Acme; Raj Patel, Beta" --json)
 node -e '
 const r = JSON.parse(process.argv[1]);
-if (r.length !== 2 || r[0].recipient !== "Jane Doe, Acme" || !/^jane-doe-quarterly-review-/.test(r[0].slug)) { console.error("FAIL  personal links", r); process.exit(1); }
+if (r.length !== 2 || r[0].recipient !== "Jane Doe, Acme" || /jane/.test(r[0].slug)) { console.error("FAIL  personal links", r); process.exit(1); }
 ' "$PERS"
 $CLI links --json | grep -q '"recipient": "Raj Patel, Beta"' || die "links list recipient"
 JSLUG=$(node -pe 'JSON.parse(process.argv[1])[0].slug' "$PERS")
 curl -s "$DOCLINK_URL/$JSLUG" | grep -q "Jane" && die "viewer page leaks recipient"
 curl -s "$DOCLINK_URL/links/$JSLUG.json" | grep -q "Jane" && die "public manifest leaks recipient"
-pass "personal links per recipient (--for), recipient never public"
+SWAP=$($CLI share "$WORK/Quarterly Review.pdf" --slug "$JSLUG" --json)
+node -e 'const r = JSON.parse(process.argv[1]); if (!r.replaced || r.recipient !== "Jane Doe, Acme" || r.title !== "Quarterly review") { console.error("FAIL  swap keeps details", r); process.exit(1); }' "$SWAP"
+$CLI share "$WORK/Quarterly Review.pdf" --slug no-such-link-zz --json >/dev/null 2>&1 && die "swap to a missing slug made a new link"
+pass "personal links per recipient (--for), recipient never public, swap keeps details"
 
 [[ $($CLI alerts --to "owner@example.com" --on opened --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).alerts.to[0]') == owner@example.com ]] || die "alert settings"
 curl -s -X PUT -H "Authorization: Bearer $DOCLINK_TOKEN" -H 'Content-Type: application/json' -d '{"email":{"provider":"cloudflare","from":"alerts@example.com"}}' "$DOCLINK_URL/api/settings" >/dev/null

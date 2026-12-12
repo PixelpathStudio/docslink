@@ -72,9 +72,10 @@ doclink unshare <slug>
   cache for 30 days. Uploading the same file twice uploads it once.
 - Without `--for`, `share` makes **one common link** (`title-xxxxxx`). With
   `--for "Jane Doe, Acme; Raj, Beta"` it makes **one personal link per person**
-  (`jane-doe-title-xxxxxx`), so stats show who read what. Recipient names are
-  visible only to you, never in the viewer.
-- `--slug <existing>` swaps the file behind a link you already sent.
+  (`title-xxxxxxxx`), so stats show who read what. Recipient names are visible
+  only to you: never in the link, the viewer or anything public.
+- `--slug <existing>` swaps the file behind a link you already sent, keeping
+  who it's for, its title and download setting (pass flags to change them).
 - `unshare` turns a link off (immediately here, within 60 s at other Cloudflare
   locations). The file and the view history stay.
 - Uploads go through the Worker's API, so a second machine needs only
@@ -91,8 +92,12 @@ doclink dashboard             # the same as a web page, in your browser
 doclink watch --every 15m [--exec "./notify.sh"]   # one line (or hook call) per finished visit
 ```
 
-All commands take `--json`. A **visit** is one page load. Time is **active**
-time: the clock stops while the tab is hidden. Videos are tracked as ten
+Most commands take `--json`. A **visit** is one page load. Time is **active**
+time: the clock stops while the tab is hidden, and after 90 seconds with no
+scrolling, typing, touching or mouse movement (a deck left open on a screen
+isn't hours of reading). A "finished" alert goes out once a visit has been quiet
+for 10 minutes; if the reader comes back later in the same tab, that later
+reading shows in stats but isn't emailed again. Videos are tracked as ten
 "pages", one per tenth of the running time, so `7/10` means "watched into 70%".
 
 The dashboard is `https://<your-worker>/dashboard`; it asks for the key, or

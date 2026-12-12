@@ -29,14 +29,29 @@ Use the first that works and keep using it:
    deploy; wrangler comes from npx the first time.
 3. `npx doclink-cf`.
 
-Every command takes `--json`; use it and read the result.
+Use `--json` on `share`, `links`, `stats`, `visits`, `alerts`, `doctor`,
+`config` and `unshare`, and read the result. (`init`, `deploy`, `dashboard`
+and `token` print plain text.) On failure every command exits 1 and prints
+one plain-language line on stderr starting `doclink:`; it says what's wrong
+and usually what to do. Read it and act on it, or explain it to the user.
 
 ## 1. Is it set up?
 
-Run `doclink doctor --json` first, every time you're about to share or read
-views. If `configured` and `reachable` are true, go to step 3. Otherwise set it
-up (step 2): tell the user in one line that it isn't set up yet and that you'll
-do it with them.
+Quick check: `doclink config --json`. If `url` is set and `token` is `"set"`,
+go ahead (step 3). If a command then fails to reach the Worker, or `url` is
+null, run `doclink doctor --json` (slower: it asks Cloudflare who is logged in)
+and set up (step 2): tell the user in one line that it isn't set up yet and
+that you'll do it together.
+
+**In Claude.ai or the Claude desktop chat** (a sandbox, not the user's
+computer) you can't set up: there's no browser for Cloudflare's login and
+nothing is kept between chats. Tell the user to set up once on their computer
+(in Claude Code, Codex or a terminal), then run
+`doclink install-skill --zip doclink.zip --with-token` and upload that zip as
+the skill. It carries their key, so it must stay private. Files the user
+attaches are under `/mnt/user-data/uploads/`. If the sandbox can't reach their
+domain, ask them to allow it under code execution → allowed domains, or
+point them to their dashboard.
 
 ## 2. Setup, done with the user
 
@@ -54,29 +69,52 @@ nodejs.org and stop.
    no (they create one, free, at dash.cloudflare.com/sign-up, then come back).
    Skip this question if `doctor` shows `loggedIn: true`.
 3. Only if `doctor` lists more than one account: **which account** (show names).
+   (If they aren't logged in yet, `init` logs in first and then stops with the
+   list if there are several; ask then.)
 4. **Email alerts?** "Email you when someone reads a link?" Options: *yes, when
    they finish reading* (recommended: one email per visit with time per page),
    *yes, as soon as they open*, *no*. If yes, ask **which addresses** (suggest
    the user's own email if you know it).
+5. **Name shown to readers**: in browser tabs and link previews (a LinkedIn or
+   WhatsApp card shows it), e.g. "Acme". Suggest their company name; it's
+   guessed from the domain if they skip it. Pass `--site-name "Acme"`.
 
 **Then:**
 
 - For a domain, check it first: `doclink doctor --domain docs.acme.com --json`.
   If `domainCheck.onCloudflare` is false, the domain's DNS isn't on Cloudflare,
   so Cloudflare can't create the address. Explain that in one or two plain
-  sentences and ask: *move the domain's DNS to Cloudflare* (free: add the site
-  at dash.cloudflare.com, then swap the two nameservers at their registrar;
-  takes minutes to a few hours; you'll walk them through it) or *use the free
-  address now*.
-- Run `doclink init [--domain docs.acme.com] [--account <id>]`. Give it a long
+  sentences and ask: *move the domain's DNS to Cloudflare* or *use the free
+  address now* (they can move to the domain later, but links already sent stay
+  on the free address). To move it, walk them through:
+  1. dash.cloudflare.com → **Add a domain** → enter `acme.com` → Free plan.
+     Cloudflare copies the existing DNS records; ask them to check their email
+     (MX) records are in the list.
+  2. Cloudflare shows two nameservers. At their registrar, replace the
+     nameservers with those two (GoDaddy: My Products → the domain → DNS →
+     Nameservers → Change → "I'll use my own nameservers"; Namecheap: Domain
+     List → Manage → Nameservers → Custom DNS).
+  3. It takes minutes to a few hours. Re-check with `doctor --domain` until
+     `onCloudflare` is true, then run init.
+- Note `domainCheck.mailElsewhere`: true means the domain already receives
+  email (e.g. Google Workspace), which matters for alerts (step 5).
+- Run `doclink init [--domain docs.acme.com] [--site-name "Acme"] [--account <id>]`. Give it a long
   timeout (several minutes) and run it where the user's browser can open: if
   they aren't logged in to Cloudflare, it opens Cloudflare's login page. Tell
   them before you run it: "A Cloudflare page will open; click **Allow**." It
   then creates the storage, deploys, creates the address and HTTPS
   certificate, and saves the address and a private key on this computer.
-- If it stops with a message (R2 not enabled, several accounts, domain not on
-  Cloudflare), explain it simply, ask what's needed, fix and run it again. It's
-  safe to run again.
+- If it stops with a message, explain it simply, get what's needed, and run
+  `doclink init` again. It's safe to re-run and remembers the domain, account
+  and name from the last run. Usual ones:
+  - *R2 isn't switched on*: the user opens R2 once in the dashboard (Cloudflare
+    may ask for a card; the free tier costs nothing).
+  - *Several accounts*: ask which, re-run with `--account <id>`.
+  - *No workers.dev address yet* (brand-new account, free address only): the
+    user opens dash.cloudflare.com → Workers & Pages once and picks a
+    subdomain.
+  - *Couldn't put the Worker on the domain*: the domain is in another
+    Cloudflare account, or a DNS record already uses that name (they remove it).
 - A new custom domain can take a few minutes before it answers. Check with
   `doclink doctor --json` until `reachable` is true.
 - If they want alerts, set them up (step 5) right after `init`.
@@ -113,10 +151,17 @@ doclink share "/path/Deck.pdf" --title "Acme proposal" --json
 - Supported: `.pdf`, `.mp4`, `.m4v`, `.webm`, `.mov`. Files over 95 MB need the
   Cloudflare login on this machine (`doclink init` gives it).
 - The file uploads once however many links you make.
-- To put a new version behind a link already sent:
-  `doclink share new.pdf --slug <existing-slug>` (same URL, new file within a
-  minute). Use `doclink links --json` to find the slug.
-- Recipient names are private to the owner: the reader never sees them.
+- `share --json` prints an **array** (one item per person) with `--for`, and
+  a single **object** without it. Fields: `url`, `slug`, `title`, `recipient`,
+  `file`, `kind`, `replaced`.
+- To put a new version behind a link already sent: find the link with
+  `doclink links --json` (match title and `recipient`), then
+  `doclink share new.pdf --slug <its slug> --json`. Same URL, new file within
+  a minute; who it's for, the title, download and note are kept unless you
+  pass new ones; check `replaced` is true. The person needs no new message
+  unless the user wants to tell them. A slug that doesn't exist is an error.
+- Who a link is for stays private: it isn't in the link's address or anything
+  the reader can see.
 
 Give the user the links as a short list (name → URL), ready to paste. Never
 invent a URL; only use the ones in the JSON.
@@ -124,8 +169,8 @@ invent a URL; only use the ones in the JSON.
 ## 4. Who viewed what
 
 ```bash
-doclink stats --json                 # one row per link: visits, time, pages, finished, where
-doclink stats <slug> --json          # time per page + every visit of one link
+doclink stats --json                 # one row per link: visits, active_seconds, pages_seen/total_pages, completed (count), downloads (count), where, recipient
+doclink stats <slug> --json          # { link, pages: [{page, seconds, views}], visits: [...] }
 doclink visits --since 24h --json    # recent visits across all links
 doclink links --json                 # every link, who it's for, URL
 ```
@@ -145,7 +190,12 @@ The Worker checks every 10 minutes and emails each new visit to the addresses
 in its settings. Two ways to send; pick for the user, don't ask:
 
 - **Cloudflare Email Routing** when the links are on their own domain (the
-  domain is then on Cloudflare): free, no other account.
+  domain is then on Cloudflare) **and** that domain doesn't already receive
+  email elsewhere (`doctor --domain … --json` → `domainCheck.mailElsewhere`
+  is false). Switching on Email Routing replaces the domain's mail (MX)
+  records, so on a domain that uses Google Workspace, Outlook, Zoho etc. it
+  would stop their email: use Resend there, and say why in one line.
+  `doclink email --provider cloudflare` refuses such a domain by itself.
   1. `doclink email --provider cloudflare --from "<Site name> <alerts@their-domain>" --json`
      (redeploys the Worker with email sending).
   2. The user does two clicks in Cloudflare, once. Tell them exactly:
@@ -154,12 +204,15 @@ in its settings. Two ways to send; pick for the user, don't ask:
      <each alert address>; Cloudflare emails each one a link to click."
      Wait until they say done.
 - **Resend** when they use the free workers.dev address, or prefer it: needs a
-  Resend account (resend.com, free tier) and an API key. Never ask for the key
-  in chat. Ask the user to run, in their own terminal (in Claude Code they can
-  type `!` first):
-  `doclink email --provider resend --from "alerts@their-domain" --key <their key>`.
-  Without a verified domain in Resend, `--from onboarding@resend.dev` only
-  delivers to the Resend account's own email.
+  Resend account (resend.com, free tier) and an API key. The key must never
+  pass through the chat (not as a message, not inside a `!` command). Ask the
+  user to open their own terminal and run
+  `doclink email --provider resend --from "alerts@their-domain"`; it asks for
+  the key without showing it. (On a Mac, alternatively: copy the key, then
+  `! pbpaste | doclink email --provider resend --from "…"`.) Without a domain
+  verified in Resend (resend.com/domains, a few DNS records), use
+  `--from onboarding@resend.dev`; that only delivers to the email the Resend
+  account was opened with, which is fine when alerts go only to the founder.
 
 Then set who gets alerts and when, and prove it works:
 
@@ -168,7 +221,12 @@ doclink alerts --to "a@acme.com, b@acme.com" --on finished --json   # or --on op
 doclink alerts test --json      # sends a test email now
 ```
 
-Ask the user to confirm the test arrived (check spam). If `alerts test`
+Ask the user to confirm the test arrived (check spam).
+
+Common links and alerts: by default common links alert too, one email per
+visit. For a common link that goes somewhere public (a LinkedIn post, a
+newsletter), say that a popular post means many emails and suggest
+`--on finished` or `--no-common` (alerts for personal links only). If `alerts test`
 fails, read its message: it says what's missing. `doclink alerts --json` and
 `doclink doctor --json` show the current state. The same settings are on the
 dashboard's **Alerts** tab.
@@ -182,10 +240,14 @@ the user to it whenever they want to look for themselves.
 
 ## Other commands
 
-- `doclink unshare <slug>`: turns a link off (the file and history stay).
-- `doclink watch --every 15m`: one line per finished visit. Never poll more
-  often than every 10 minutes (each poll reads the database, which has a free
-  daily limit).
+- `doclink unshare <slug>`: turns a link off (the file and history stay). It
+  can't be undone in one step, so first show the user the matching link(s)
+  from `doclink links --json` (a person may have several) and confirm which.
+- `doclink watch --once --json`: finished visits not reported before (one
+  JSON line each). Without `--once` it keeps running, so only use that in the
+  background. Never poll more often than every 10 minutes (each poll reads
+  the database, which has a free daily limit). Email alerts are usually the
+  better answer.
 
 ## Rules
 

@@ -24,7 +24,7 @@
   "scripts": {
     "setup": "node cli/doclink.mjs init",
     "dev": "node cli/doclink.mjs dev",
-    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "vendor:pdfjs": "node scripts/vendor-pdfjs.mjs",
     "test": "bash test/e2e-local.sh",

@@ -1,10 +1,13 @@
 {
 	// doclink: tracked document links on your own Cloudflare account.
 	//
-	// `npx doclink-cf init` (or `npm run setup`) creates the R2 bucket and D1
-	// database, writes their ids to a git-ignored wrangler.local.jsonc built from
-	// this file, and deploys. The "Deploy to Cloudflare" button reads this file as
-	// it is and provisions the bucket and database for you.
+	// This file is for the "Deploy to Cloudflare" button, which reads it as it is
+	// and provisions the bucket and database for you (the Worker creates its tables
+	// on first use).
+	//
+	// `doclink init` doesn't use this file: it creates the bucket and database and
+	// writes its own config (with their ids, your domain, email sending) to
+	// ~/.config/doclink/wrangler.json. After `init`, redeploy with `doclink deploy`.
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "doclink",
 	"main": "src/index.ts",

@@ -33,7 +33,7 @@ const TOOLS = [
 					items: { type: "string" },
 					description: "People to make personal links for, e.g. ['Jane Doe, Acme', 'Raj, Beta']: one link each, so their views are told apart. Omit for one common link for everyone.",
 				},
-				slug: { type: "string", description: "Optional link name (3-80 of a-z 0-9 -). Reusing one replaces that link's file." },
+				slug: { type: "string", description: "Optional. An existing link's slug to put this file behind it (keeps who it's for and its title), or a new name (3-80 of a-z 0-9 -)." },
 				download: { type: "boolean", description: "Offer a download button (default true)" },
 				note: { type: "string", description: "Private note stored with the link, e.g. who it was sent to" },
 			},
@@ -90,7 +90,7 @@ async function callTool(name, a = {}) {
 			const args = ["share", String(a.path ?? "")];
 			if (a.title) args.push("--title", String(a.title));
 			if (Array.isArray(a.recipients) && a.recipients.length) args.push("--for", a.recipients.map(String).join(";"));
-			if (a.slug) args.push("--slug", String(a.slug));
+			if (a.slug) args.push("--slug", String(a.slug), "--create");
 			if (a.download === false) args.push("--no-download");
 			if (a.note) args.push("--note", String(a.note));
 			return cli(args);

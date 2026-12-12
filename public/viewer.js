@@ -8,6 +8,10 @@
 
 const ZOOMS = [1, 1.25, 1.5, 2, 2.5, 3];
 const HEARTBEAT_MS = 30_000; // a long read is sent every 30 s, so little is lost if the browser dies
+// Reading time stops counting after this long with no scroll, key, touch or
+// mouse movement, so a deck left open on a screen isn't hours of reading (and
+// the visit goes quiet, so the "finished" alert goes out).
+const IDLE_AFTER_MS = 90_000;
 const VIDEO_PARTS = 10; // a video is tracked as ten "pages", one per tenth of its length
 const VIDEO_FLUSH_SECONDS = 5;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{2,79}$/;
@@ -409,23 +413,29 @@ async function showPdf(link, doc) {
 		window.addEventListener(ev, wake, { passive: true });
 	wake();
 
-	// Time on each page: sent on leaving it, on hiding the tab, and every 30 s.
+	// Time on each page: sent on leaving it, on hiding the tab, and every 30 s,
+	// counting only up to IDLE_AFTER_MS past the reader's last movement.
 	let startedAt = performance.now(); // null while the tab is hidden
+	let lastActive = performance.now();
+	for (const ev of ["pointermove", "pointerdown", "keydown", "wheel", "touchstart", "scroll"])
+		window.addEventListener(ev, () => (lastActive = performance.now()), { passive: true, capture: true });
 	let shown = current;
 	let completed = total === 1;
 	if (completed) track("complete", { total });
 	function flushDwell() {
 		if (startedAt === null) return;
-		const seconds = (performance.now() - startedAt) / 1000;
+		const now = performance.now();
+		const end = Math.min(now, lastActive + IDLE_AFTER_MS);
+		const seconds = Math.max(0, end - startedAt) / 1000;
 		if (seconds >= 0.5) track("page", { page: shown, seconds: Math.round(seconds * 10) / 10, total });
-		startedAt = performance.now();
+		startedAt = now;
 	}
 	setInterval(() => document.visibilityState === "visible" && flushDwell(), HEARTBEAT_MS);
 	document.addEventListener("visibilitychange", () => {
 		if (document.visibilityState === "hidden") {
 			flushDwell();
 			startedAt = null; // hidden time never counts
-		} else startedAt = performance.now();
+		} else startedAt = lastActive = performance.now();
 	});
 	window.addEventListener("pagehide", flushDwell);
 

@@ -284,7 +284,8 @@ async function sharePage() {
 			btn.textContent = "Making links…";
 			const made = [];
 			for (const r of recipients.length ? recipients : [null]) {
-				const slug = r ? `${slugify(r.split(/[,(]/)[0], 20)}-${slugify(title, 30)}-${rand()}` : `${slugify(title, 40)}-${rand()}`;
+				// Personal links never carry the person's name (a forwarded link shouldn't say who it was for).
+				const slug = `${slugify(title, 40)}-${rand(r ? 8 : 6)}`;
 				await api(`/api/links/${slug}`, {
 					method: "PUT",
 					json: { title, file: `files/${name}?v=${hash}`, kind: ext === "pdf" ? "pdf" : "video", download: $("dl").checked, ...(r ? { recipient: r } : {}) },
