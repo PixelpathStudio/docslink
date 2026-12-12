@@ -246,8 +246,12 @@ function writeWranglerConfig(cfg, { local = false } = {}) {
 		r2_buckets: [{ binding: "DOCS", bucket_name: cfg.bucket }],
 		d1_databases: [{ binding: "DB", database_name: cfg.database, database_id: local ? "local" : cfg.databaseId, migrations_dir: join(ROOT, "migrations") }],
 		vars: { ALLOWED_ORIGINS: cfg.allowedOrigins || "", SITE_NAME: cfg.siteName || "Shared document" },
+		// Email alerts check every 10 minutes (never more often: each check can read D1).
+		triggers: { crons: ["*/10 * * * *"] },
 		observability: { logs: { enabled: true } },
 	};
+	// Cloudflare Email Routing, only once chosen with `doclink email` (locally always, to try it).
+	if (cfg.emailProvider === "cloudflare" || local) conf.send_email = [{ name: "EMAIL" }];
 	if (cfg.domain && !local) conf.routes = [{ pattern: cfg.domain, custom_domain: true }];
 	mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
 	const file = local ? join(CONFIG_DIR, "wrangler.dev.json") : WRANGLER_CONFIG;
@@ -305,7 +309,12 @@ async function cmdDoctor(args) {
 	if (report.configured) {
 		try {
 			const t = target(args);
-			report.reachable = (await fetch(`${t.url}/api/links`, { headers: { Authorization: `Bearer ${t.token}` } })).ok;
+			const r = await fetch(`${t.url}/api/settings`, { headers: { Authorization: `Bearer ${t.token}` } });
+			report.reachable = r.ok;
+			if (r.ok) {
+				const st = await r.json();
+				report.alerts = { on: st.alerts.on, to: st.alerts.to, email: st.email.provider, emailReady: st.emailStatus.ready, emailIssue: st.emailStatus.ready ? null : st.emailStatus.reason };
+			}
 		} catch {
 			report.reachable = false;
 		}
@@ -317,6 +326,7 @@ async function cmdDoctor(args) {
 			`Cloudflare  ${who.loggedIn ? `logged in${who.email ? ` as ${who.email}` : ""}` : "not logged in"}`,
 			...(who.accounts.length ? [`Accounts    ${who.accounts.map((a) => `${a.name} (${a.id})`).join(", ")}`] : []),
 			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `doclink init`"}`,
+			...(report.alerts ? [`Alerts      ${report.alerts.to.length && report.alerts.on !== "off" ? `${report.alerts.on} → ${report.alerts.to.join(", ")}` : "none set"}; email ${report.alerts.emailReady ? "ready" : `not ready (${report.alerts.emailIssue})`}`] : []),
 			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : "NOT on Cloudflare DNS"}`] : []),
 		].join("\n"),
 	);
@@ -415,7 +425,8 @@ async function cmdInit(args) {
 	if (okay) console.log("The Worker answers.");
 	else console.log(`The Worker didn't answer yet; a new workers.dev address or custom domain can take a minute or two. Try \`doclink links\` shortly.`);
 
-	console.log(`\ndoclink is live at ${cfg.url}\n\nShare a file:   doclink share deck.pdf --title "Our deck"\nSee views:      doclink stats\nOpen dashboard: doclink dashboard\n`);
+	if (okay) await fetch(`${cfg.url}/api/settings`, { method: "PUT", headers: { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ publicUrl: cfg.url }) }).catch(() => {});
+	console.log(`\ndoclink is live at ${cfg.url}\n\nDashboard:      doclink dashboard   (${cfg.url}/dashboard)\nShare a file:   doclink share deck.pdf --title "Our deck" [--for "Jane, Acme; Raj, Beta"]\nEmail alerts:   doclink email --provider cloudflare --from alerts@${cfg.domain ? cfg.domain.split(".").slice(-2).join(".") : "yourdomain.com"}\n                doclink alerts --to you@yourdomain.com\n`);
 }
 
 function step(s) {
@@ -627,13 +638,92 @@ function runHook(cmd, visit) {
 	});
 }
 
+/** Who gets alerts and when: `doclink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--common|--no-common]`,
+ * `doclink alerts test [--to x]`, `doclink alerts run`. */
+async function cmdAlerts(args) {
+	const t = target(args);
+	const sub = args._[0];
+	if (sub === "test") {
+		const r = await call(t, "POST", "/api/alerts/test", JSON.stringify(args.to ? { to: String(args.to) } : {}), { "Content-Type": "application/json" });
+		return out(args, r, () => `Test email sent to ${r.to.join(", ")}. Check the inbox (and spam).`);
+	}
+	if (sub === "run") {
+		const r = await call(t, "POST", "/api/alerts/run");
+		return out(args, r, () => (r.skipped ? `Nothing sent: ${r.skipped}` : `Sent ${r.sent} alert${r.sent === 1 ? "" : "s"}${r.errors.length ? `; errors: ${r.errors.join("; ")}` : ""}`));
+	}
+	const change = { publicUrl: t.url, alerts: {} };
+	if (args.to !== undefined) change.alerts.to = args.to === false ? [] : String(args.to);
+	if (args.on) change.alerts.on = String(args.on);
+	if (args.off) change.alerts.on = "off";
+	if (args.common !== undefined) change.alerts.includeCommon = args.common !== false;
+	if (args.idle) change.alerts.idleMinutes = parseDuration(args.idle, 10);
+	const s = Object.keys(change.alerts).length
+		? await call(t, "PUT", "/api/settings", JSON.stringify(change), { "Content-Type": "application/json" })
+		: await call(t, "GET", "/api/settings");
+	out(args, s, () =>
+		[
+			`Alerts      ${s.alerts.on === "off" ? "off" : s.alerts.on === "opened" ? "as soon as a link is opened" : `when a visit finishes (${s.alerts.idleMinutes} quiet min)`}`,
+			`To          ${s.alerts.to.join(", ") || "(nobody yet: doclink alerts --to you@example.com)"}`,
+			`Common      ${s.alerts.includeCommon ? "included" : "personal links only"}`,
+			`Email       ${s.email.provider === "none" ? "not set up: doclink email --provider cloudflare|resend --from …" : `${s.email.provider}${s.email.from ? `, from ${s.email.from}` : ""}`}`,
+			`Status      ${s.emailStatus.reason}`,
+		].join("\n"),
+	);
+}
+
+/** How alert emails are sent:
+ *   doclink email --provider cloudflare --from alerts@acme.com   (Cloudflare Email Routing: free, domain on Cloudflare)
+ *   doclink email --provider resend --from alerts@acme.com [--key re_…]   (key also read from RESEND_API_KEY or stdin) */
+async function cmdEmail(args) {
+	const provider = String(args.provider || "");
+	if (!["cloudflare", "resend", "none"].includes(provider)) fail("Usage: doclink email --provider cloudflare|resend|none --from alerts@yourdomain.com");
+	const t = target(args);
+	const cfg = loadConfig();
+	const from = args.from ? String(args.from) : undefined;
+	if (provider !== "none" && !from) fail("Add --from with the sender address, e.g. --from alerts@yourdomain.com (or \"Acme docs <alerts@yourdomain.com>\").");
+	if (provider === "cloudflare" || (cfg.emailProvider === "cloudflare" && provider !== "cloudflare")) {
+		if (!cfg.databaseId) fail("Changing the email binding needs this machine's `doclink init` (it redeploys the Worker).");
+		cfg.emailProvider = provider === "cloudflare" ? "cloudflare" : undefined;
+		saveConfig(cfg);
+		step(provider === "cloudflare" ? "Adding Cloudflare email sending to the Worker" : "Removing Cloudflare email sending");
+		await wrangler(["deploy", "-c", writeWranglerConfig(cfg)], { quiet: !!args.json });
+	}
+	if (provider === "resend") {
+		let key = args.key ? String(args.key) : process.env.RESEND_API_KEY || "";
+		if (!key && !process.stdin.isTTY) key = readFileSync(0, "utf8").trim();
+		if (key) {
+			if (!cfg.databaseId) fail("Setting the Resend key needs this machine's `doclink init`. Or add RESEND_API_KEY as a Worker secret in the Cloudflare dashboard.");
+			step("Saving the Resend key as a Worker secret (RESEND_API_KEY)");
+			await wrangler(["secret", "put", "RESEND_API_KEY", "-c", writeWranglerConfig(cfg)], { input: key, quiet: true });
+		}
+	}
+	const s = await call(t, "PUT", "/api/settings", JSON.stringify({ publicUrl: t.url, email: { provider, ...(from !== undefined ? { from } : {}) } }), { "Content-Type": "application/json" });
+	const sender = (from || "").match(/<([^>]+)>/)?.[1] || from || "";
+	out(args, s, () =>
+		[
+			`Email: ${provider}${from ? `, from ${from}` : ""}. ${s.emailStatus.ready ? "Ready." : s.emailStatus.reason}`,
+			...(provider === "cloudflare"
+				? [
+						"",
+						"Cloudflare needs two things once (in the dashboard, dash.cloudflare.com):",
+						`  1. Email Routing switched on for ${sender.split("@")[1] || "your domain"}: Websites → the domain → Email → Email Routing → Enable.`,
+						"  2. Each alert address added under Email Routing → Destination addresses; Cloudflare emails it a link to click.",
+						"Then: doclink alerts --to you@yourdomain.com && doclink alerts test",
+					]
+				: provider === "resend"
+					? ["", "In Resend, verify the sending domain (resend.com/domains), or use onboarding@resend.dev to send only to your own Resend email.", "Then: doclink alerts --to you@yourdomain.com && doclink alerts test"]
+					: []),
+		].join("\n"),
+	);
+}
+
 async function cmdDashboard(args) {
 	const t = target(args);
-	const url = `${t.url}/stats#token=${encodeURIComponent(t.token)}`;
+	const url = `${t.url}/dashboard#token=${encodeURIComponent(t.token)}`;
 	const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
 	if (args.print) return console.log(url);
 	spawn(opener, [url], { shell: process.platform === "win32", stdio: "ignore", detached: true }).unref();
-	console.log(`Opened ${t.url}/stats in your browser.`);
+	console.log(`Opened ${t.url}/dashboard in your browser.`);
 }
 
 function cmdToken(args) {
@@ -658,7 +748,7 @@ async function cmdDev(args) {
 	const state = resolve(args.persist || join(CONFIG_DIR, "dev-state"));
 	await wrangler(["d1", "migrations", "apply", cfg.database, "--local", "--persist-to", state, "-c", conf], { input: "y\n", quiet: true });
 	console.log(`Local doclink on http://localhost:${port}  (DOCLINK_URL=http://localhost:${port} DOCLINK_TOKEN=${token})`);
-	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCLINK_TOKEN:${token}`]);
+	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCLINK_TOKEN:${token}`, "--test-scheduled"]);
 }
 
 async function cmdInstallSkill(args) {
@@ -726,7 +816,14 @@ Views
   doclink visits [--since 24h] [--slug s]   recent visits, newest first
   doclink watch [--every 15m] [--idle 10m] [--exec "cmd"] [--once]
                print each visit once it has finished (poll ≥ ${MIN_POLL_MINUTES}m; --exec gets the visit as JSON on stdin)
-  doclink dashboard              open the views page in your browser
+  doclink dashboard              open the dashboard (links, visits, share, alerts) in your browser
+
+Email alerts
+  doclink email --provider cloudflare|resend --from alerts@yourdomain.com [--key re_…]
+               how alert emails are sent (Cloudflare Email Routing: free, domain on Cloudflare; or Resend)
+  doclink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--no-common]
+               who gets an email when a link is read (checked every 10 min)
+  doclink alerts test [--to x]   send a test email;  doclink alerts run: check now
 
 Other
   doclink config                 where doclink points (never prints the token)
@@ -738,7 +835,7 @@ Other
 Every command takes --json, and --url / --token (or DOCLINK_URL / DOCLINK_TOKEN).
 Config: ${CONFIG_FILE}`;
 
-const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, "install-skill": cmdInstallSkill, doctor: cmdDoctor };
+const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, alerts: cmdAlerts, email: cmdEmail, "install-skill": cmdInstallSkill, doctor: cmdDoctor };
 
 async function run() {
 	const [cmd, ...rest] = process.argv.slice(2);

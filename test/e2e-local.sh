@@ -70,8 +70,19 @@ const r = JSON.parse(process.argv[1]);
 if (r.length !== 2 || r[0].recipient !== "Jane Doe, Acme" || !/^jane-doe-quarterly-review-/.test(r[0].slug)) { console.error("FAIL  personal links", r); process.exit(1); }
 ' "$PERS"
 $CLI links --json | grep -q '"recipient": "Raj Patel, Beta"' || die "links list recipient"
-curl -s "$DOCLINK_URL/$(node -pe 'JSON.parse(process.argv[1])[0].slug' "$PERS")" | grep -q "Jane" && die "viewer page leaks recipient"
-pass "personal links per recipient (--for), recipient never in the viewer page"
+JSLUG=$(node -pe 'JSON.parse(process.argv[1])[0].slug' "$PERS")
+curl -s "$DOCLINK_URL/$JSLUG" | grep -q "Jane" && die "viewer page leaks recipient"
+curl -s "$DOCLINK_URL/links/$JSLUG.json" | grep -q "Jane" && die "public manifest leaks recipient"
+pass "personal links per recipient (--for), recipient never public"
+
+[[ $($CLI alerts --to "owner@example.com" --on opened --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).alerts.to[0]') == owner@example.com ]] || die "alert settings"
+curl -s -X PUT -H "Authorization: Bearer $DOCLINK_TOKEN" -H 'Content-Type: application/json' -d '{"email":{"provider":"cloudflare","from":"alerts@example.com"}}' "$DOCLINK_URL/api/settings" >/dev/null
+$CLI alerts test --json | grep -q '"sent": true' || die "test email"
+[[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') -ge 1 ]] || die "alert run sends"
+[[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') == 0 ]] || die "alert run repeats"
+pass "alerts: settings, test email, one email per visit"
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCLINK_URL/dashboard") == 200 ]] || die "dashboard"
+pass "dashboard page"
 
 $CLI watch --every 5m >/dev/null 2>&1 && die "watch accepted a 5 minute poll"
 pass "watch refuses polls under 10 minutes"

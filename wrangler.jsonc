@@ -35,6 +35,14 @@
 		}
 	],
 
+	// Email alerts check every 10 minutes. Don't go lower: each check can read D1,
+	// and the free tier has a daily read limit.
+	"triggers": { "crons": ["*/10 * * * *"] },
+
+	// To send alerts with Cloudflare Email Routing (free; your domain on Cloudflare,
+	// Email Routing on), uncomment. Or set a RESEND_API_KEY secret to use Resend.
+	// "send_email": [{ "name": "EMAIL" }],
+
 	"vars": {
 		// Other origins allowed to fetch files and send events, comma-separated.
 		// Leave empty: the viewer is served from this Worker, so it needs none.
@@ -45,6 +53,7 @@
 		"SITE_NAME": "Shared document"
 	},
 
-	// Secret (wrangler secret put STATS_TOKEN): required to read /api/* and /stats.
+	// Secrets: DOCLINK_TOKEN (required: unlocks /api/* and the dashboard),
+	// RESEND_API_KEY (optional: email alerts through Resend).
 	"observability": { "logs": { "enabled": true } }
 }

@@ -14,16 +14,32 @@
 //   PUT    /api/files/<name>     upload a file (body = the bytes)
 //   PUT    /api/links/<slug>     create or replace a link (body = manifest JSON)
 //   DELETE /api/links/<slug>     turn a link off (its file stays)
-//   GET    /stats#token=…        the same numbers as a page; the token stays in the
-//                                URL fragment, which browsers never send to servers
+//   GET/PUT /api/settings        email alerts: who gets them, when, how they're sent
+//   POST   /api/alerts/test      send a test email; POST /api/alerts/run runs a check now
+//   GET    /dashboard#token=…    links, views, sharing and alerts as a page; the token
+//                                stays in the URL fragment, never sent to servers
+//
+// Every 10 minutes (cron) it emails finished or new visits, if alerts are on.
 //
 // D1 is read only by /api/*, never by the viewer, so visitors cost one write per
 // batch of events and no reads.
+
+import {
+	type AlertVisit,
+	emailStatus,
+	readSettings,
+	runAlerts,
+	sendEmail,
+	writeSettings,
+} from "./alerts";
 
 export interface Env {
 	DOCS: R2Bucket;
 	DB: D1Database;
 	ASSETS: Fetcher;
+	/** Cloudflare Email Routing (optional; added by `doclink email --provider cloudflare`). */
+	EMAIL?: SendEmail;
+	RESEND_API_KEY?: string;
 	ALLOWED_ORIGINS?: string;
 	SITE_NAME?: string;
 	DOCLINK_TOKEN?: string;
@@ -842,6 +858,43 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 	}
 	if (path === "/api/links" && method === "GET") return json(await listLinks(env));
 
+	if (path === "/api/settings" && method === "GET") {
+		const settings = await readSettings(env);
+		return json({ ...settings, emailStatus: emailStatus(env, settings), cloudflareEmailBinding: !!env.EMAIL, resendKey: !!env.RESEND_API_KEY });
+	}
+	if (path === "/api/settings" && method === "PUT") {
+		let body: Record<string, unknown>;
+		try {
+			body = (await request.json()) as Record<string, unknown>;
+		} catch {
+			return json({ error: "Body must be JSON" }, 400);
+		}
+		if (!body.publicUrl) body.publicUrl = url.origin;
+		const saved = await writeSettings(env, body);
+		if (typeof saved === "string") return json({ error: saved }, 400);
+		return json({ ...saved, emailStatus: emailStatus(env, saved), cloudflareEmailBinding: !!env.EMAIL, resendKey: !!env.RESEND_API_KEY });
+	}
+	if (path === "/api/alerts/test" && method === "POST") {
+		const settings = await readSettings(env);
+		const body = (await request.json().catch(() => ({}))) as { to?: string };
+		const to = body.to ? [String(body.to)] : settings.alerts.to;
+		if (!to.length) return json({ error: "Add at least one alert address first" }, 400);
+		try {
+			await sendEmail(
+				env,
+				settings,
+				to,
+				"doclink test email",
+				`This is a test from ${env.SITE_NAME || "doclink"} at ${url.origin}. Alerts will look like this when someone reads a link.`,
+				`<p style="font:14px -apple-system,sans-serif">This is a test from <b>${escapeHtml(env.SITE_NAME || "doclink")}</b> at ${escapeHtml(url.origin)}.<br>Alerts arrive like this when someone reads one of your links.</p>`,
+			);
+			return json({ sent: true, to });
+		} catch (err) {
+			return json({ error: String((err as Error).message ?? err) }, 502);
+		}
+	}
+	if (path === "/api/alerts/run" && method === "POST") return json(await alertRun(env));
+
 	let m = path.match(/^\/api\/files\/([^/]+)$/);
 	if (m && method === "PUT") return putFile(request, env, m[1]);
 	if (m && method === "HEAD") {
@@ -866,7 +919,23 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 	return json({ error: "Not found" }, 404);
 }
 
+function alertRun(env: Env) {
+	return withSchema(env, () =>
+		runAlerts(env, (since) =>
+			visitsFeed(env, { since, slug: null, includeBots: false, limit: 500 }) as Promise<AlertVisit[]>,
+		),
+	);
+}
+
 export default {
+	async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+		ctx.waitUntil(
+			alertRun(env).then((r) => {
+				if (r.sent || r.errors.length) console.log("alerts", JSON.stringify(r));
+			}),
+		);
+	},
+
 	async fetch(
 		request: Request,
 		env: Env,
@@ -885,11 +954,25 @@ export default {
 			let m = path.match(/^\/links\/([^/]+)\.json$/);
 			if (m) {
 				if (!SLUG_RE.test(m[1])) return respond("Not found", 404, cors);
-				const key = `links/${m[1]}.json`;
+				const slug = m[1];
 				// A minute at the edge: a re-shared link shows its new file within 60 s.
-				return edgeCached(request, ctx, cors, 60, "no-cache", () =>
-					serveObject(request, env, key, cors, "no-cache"),
-				);
+				// Only what the viewer needs: who a link is for, and notes, stay private.
+				return edgeCached(request, ctx, cors, 60, "no-cache", async () => {
+					const mf = await readManifest(env, slug);
+					if (!mf) return respond("Not found", 404, cors);
+					const pub = {
+						title: mf.title,
+						kind: mf.kind,
+						file: mf.file,
+						download: mf.download !== false,
+						...(mf.downloadName ? { downloadName: mf.downloadName } : {}),
+					};
+					return respond(request.method === "HEAD" ? null : JSON.stringify(pub), 200, cors, {
+						"Content-Type": "application/json",
+						"Cache-Control": "no-cache",
+						"X-Robots-Tag": "noindex, nofollow",
+					});
+				});
 			}
 			m = path.match(/^\/files\/([^/]+)$/);
 			if (m) {
@@ -906,7 +989,9 @@ export default {
 					versioned ? "public, max-age=86400" : "public, max-age=300",
 				);
 			}
-			if (path === "/stats") return assetPage(request, env, "/stats.html");
+			if (path === "/dashboard") return assetPage(request, env, "/dashboard.html");
+			// The old address of the views page.
+			if (path === "/stats") return Response.redirect(new URL(`/dashboard${url.search}`, url).toString(), 301);
 			if (path === "/")
 				return new Response(
 					`<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>${escapeHtml(env.SITE_NAME || "Shared document")}</title><p style="font:15px system-ui;margin:40px">Nothing to see here. Open the link you were sent.</p>`,

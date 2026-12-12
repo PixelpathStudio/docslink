@@ -95,8 +95,9 @@ All commands take `--json`. A **visit** is one page load. Time is **active**
 time: the clock stops while the tab is hidden. Videos are tracked as ten
 "pages", one per tenth of the running time, so `7/10` means "watched into 70%".
 
-The dashboard is `https://<your-worker>/stats`; it asks for the token, or takes
-it in the URL fragment (`/stats#token=…`), which browsers never send to the server.
+The dashboard is `https://<your-worker>/dashboard`; it asks for the key, or
+takes it in the URL fragment (`/dashboard#token=…`), which browsers never send
+to the server.
 
 ### API
 
@@ -107,12 +108,40 @@ Everything the CLI does is plain HTTP with `Authorization: Bearer $DOCLINK_TOKEN
 | GET | `/api/stats` | one row per link (`?bots=1` includes scanners) |
 | GET | `/api/stats?slug=…` | `{ link, pages: [{page, seconds, views}], visits: […] }` |
 | GET | `/api/visits?since=ISO&slug=…&limit=…` | visits active since a time, newest first |
-| GET | `/api/links` | links with title, kind, file, created |
+| GET | `/api/links` | links with title, recipient, kind, file, created |
+| GET/PUT | `/api/settings` | alerts `{ to, on, idleMinutes, includeCommon }`, email `{ provider, from }` |
+| POST | `/api/alerts/test` / `/api/alerts/run` | send a test email / run the alert check now |
 | PUT | `/api/files/<name>` | upload (body = bytes) |
 | PUT | `/api/links/<slug>` | `{ title, file, kind?, download?, downloadName?, note? }` |
 | DELETE | `/api/links/<slug>` | turn a link off |
 
 Without a valid token every `/api/*` path answers 404.
+
+## Dashboard and email alerts
+
+`https://<your-domain>/dashboard` (`doclink dashboard` opens it signed in):
+
+- **Links**: every link, who it's for, visits, time, how far they got, where.
+  Click one for time per page and each visit.
+- **Visits**: the last 30 days, newest first.
+- **Share**: drop a PDF or video, pick *personal links* (one per person) or
+  *one common link*, get links to copy.
+- **Alerts**: who gets an email when a link is read, and when (*when they
+  finish*, with time per page; or *as soon as they open*), plus "send test email".
+
+Alerts are checked every 10 minutes by a Cron Trigger. Each visit is emailed
+once. Two ways to send:
+
+| | Cloudflare Email Routing | Resend |
+| --- | --- | --- |
+| Cost | free | free tier |
+| Needs | links on your own domain (on Cloudflare) | a Resend account and API key |
+| Set up | `doclink email --provider cloudflare --from alerts@acme.com`, then in Cloudflare: domain → Email → Email Routing → Enable, and add each alert address under Destination addresses (one click to verify) | `doclink email --provider resend --from alerts@acme.com --key re_…` (verify the domain in Resend) |
+
+```bash
+doclink alerts --to "you@acme.com, cofounder@acme.com" --on finished
+doclink alerts test
+```
 
 ## Use it from Claude or Codex
 
@@ -128,11 +157,14 @@ You don't need to run `init` yourself. The first time you say *"share
 set up, and asks the questions only you can answer, in one go:
 
 - your own domain (e.g. `docs.acme.com`) or a free workers.dev address,
-- whether you have a Cloudflare account (and which one, if you have several).
+- whether you have a Cloudflare account (and which one, if you have several),
+- whether you want an email when someone reads a link, and to which addresses.
 
 It checks the domain's DNS is on Cloudflare (and explains how to move it if not),
 runs `doclink init`, tells you to click **Allow** on the Cloudflare page that
-opens, and waits until your domain answers. After that, each time you share
+opens, and waits until your domain answers. For alerts it picks the sending
+method (Cloudflare Email Routing on your own domain, otherwise Resend), tells
+you the two clicks Cloudflare needs, and sends a test email. After that, each time you share
 something it asks:
 
 - **personal links** (one per person, so you see who read what) or **one common link**,
@@ -176,6 +208,8 @@ doclink is built to tell you whether a document was read, not who the reader is.
   Proofpoint, Safe Links…), chat link previews, crawlers and HTTP libraries are
   stored with `device = 'bot'` and left out of every number unless you ask
   (`--bots`).
+- **Recipient names and notes stay private.** The public `/links/<slug>.json`
+  carries only title, file and download settings.
 - **Private pages.** Viewer pages send `noindex`, `no-referrer`, and link
   previews show only `SITE_NAME`, never a document's title. `robots.txt`
   disallows everything.
@@ -196,7 +230,9 @@ Everything fits in Cloudflare's free tier for normal use. Things that matter:
 - **`events` has a `(ts, visit)` index.** Without it, each `/api/visits` call
   scanned the whole table; the deployment this came from polled every 2 minutes
   from two processes and ran out of the daily read allowance.
-- **Poll at most every 10 minutes.** `doclink watch` refuses anything shorter.
+- **Poll at most every 10 minutes.** The alert cron runs every 10 minutes; with
+  no recipients it reads nothing from D1, and with no new views one indexed row.
+  `doclink watch` refuses anything shorter.
 - **Versioned files are cached at the edge for 30 days** (custom domain only;
   the Cache API does nothing on workers.dev), manifests for 60 seconds.
 - R2 free tier: 10 GB stored, no egress fees. Worker requests: 100k/day free.

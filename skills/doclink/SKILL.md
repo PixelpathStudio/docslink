@@ -1,6 +1,6 @@
 ---
 name: doclink
-description: Turn a PDF or video into tracked links on the user's own domain (via their Cloudflare account), and report who viewed what (time per page, how far they got, city, device). Use when the user wants to send or share a deck, proposal, report or demo video as a link, wants personal links for several people or one common link, wants to swap the file behind a link, turn a link off, set up or fix doclink, or asks whether/when/how long someone looked at something they shared.
+description: Turn a PDF or video into tracked links on the user's own domain (via their Cloudflare account), report who viewed what (time per page, how far they got, city, device), and email the user when someone reads a link. Use when the user wants to send or share a deck, proposal, report or demo video as a link, wants personal links for several people or one common link, wants to swap the file behind a link or turn one off, wants a dashboard of views, wants email alerts (who gets them, how they're sent), wants to set up or fix doclink, or asks whether/when/how long someone looked at something they shared.
 ---
 
 # doclink: tracked document links
@@ -54,6 +54,10 @@ nodejs.org and stop.
    no (they create one, free, at dash.cloudflare.com/sign-up, then come back).
    Skip this question if `doctor` shows `loggedIn: true`.
 3. Only if `doctor` lists more than one account: **which account** (show names).
+4. **Email alerts?** "Email you when someone reads a link?" Options: *yes, when
+   they finish reading* (recommended: one email per visit with time per page),
+   *yes, as soon as they open*, *no*. If yes, ask **which addresses** (suggest
+   the user's own email if you know it).
 
 **Then:**
 
@@ -75,7 +79,9 @@ nodejs.org and stop.
   safe to run again.
 - A new custom domain can take a few minutes before it answers. Check with
   `doclink doctor --json` until `reachable` is true.
-- Finish by offering to share their first document.
+- If they want alerts, set them up (step 5) right after `init`.
+- Finish with: the dashboard address (`<url>/dashboard`; `doclink dashboard`
+  opens it signed in) and an offer to share their first document.
 
 Never run `init`, `deploy` or `unshare` unless the user asked for setup or
 asked to change links. Don't create anything else in their Cloudflare account.
@@ -133,10 +139,50 @@ the same reader; visits from new places on a personal link may mean it was
 forwarded. Say so when it matters; never claim to know exactly who a viewer
 is. For videos, "pages" are tenths: `7/10` = watched into 70%.
 
+## 5. Email alerts
+
+The Worker checks every 10 minutes and emails each new visit to the addresses
+in its settings. Two ways to send; pick for the user, don't ask:
+
+- **Cloudflare Email Routing** when the links are on their own domain (the
+  domain is then on Cloudflare): free, no other account.
+  1. `doclink email --provider cloudflare --from "<Site name> <alerts@their-domain>" --json`
+     (redeploys the Worker with email sending).
+  2. The user does two clicks in Cloudflare, once. Tell them exactly:
+     "In dash.cloudflare.com open <domain> → Email → Email Routing → **Enable**
+     (it adds the DNS records), then under **Destination addresses** add
+     <each alert address>; Cloudflare emails each one a link to click."
+     Wait until they say done.
+- **Resend** when they use the free workers.dev address, or prefer it: needs a
+  Resend account (resend.com, free tier) and an API key. Never ask for the key
+  in chat. Ask the user to run, in their own terminal (in Claude Code they can
+  type `!` first):
+  `doclink email --provider resend --from "alerts@their-domain" --key <their key>`.
+  Without a verified domain in Resend, `--from onboarding@resend.dev` only
+  delivers to the Resend account's own email.
+
+Then set who gets alerts and when, and prove it works:
+
+```bash
+doclink alerts --to "a@acme.com, b@acme.com" --on finished --json   # or --on opened / --off; --no-common for personal links only
+doclink alerts test --json      # sends a test email now
+```
+
+Ask the user to confirm the test arrived (check spam). If `alerts test`
+fails, read its message: it says what's missing. `doclink alerts --json` and
+`doclink doctor --json` show the current state. The same settings are on the
+dashboard's **Alerts** tab.
+
+## Dashboard
+
+`<url>/dashboard` on the user's domain: every link with its views, each
+visit, sharing by drag and drop (personal or common links), and alert
+settings. `doclink dashboard` opens it in the browser already signed in. Point
+the user to it whenever they want to look for themselves.
+
 ## Other commands
 
 - `doclink unshare <slug>`: turns a link off (the file and history stay).
-- `doclink dashboard`: opens the views page in the user's browser.
 - `doclink watch --every 15m`: one line per finished visit. Never poll more
   often than every 10 minutes (each poll reads the database, which has a free
   daily limit).
@@ -144,7 +190,7 @@ is. For videos, "pages" are tenths: `7/10` = watched into 70%.
 ## Rules
 
 - Never print, log or ask for the private key (`doclink token`,
-  `DOCLINK_TOKEN`, `config.json`). `doclink doctor` and `doclink config` show
+  `DOCLINK_TOKEN`, `config.json`) or an email API key. `doclink doctor` and `doclink config` show
   whether it is set without showing it.
 - Only upload files the user asked you to share. Links are unlisted, not
   secret: anyone with a URL can open it.
