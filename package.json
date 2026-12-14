@@ -21,7 +21,7 @@
     "wrangler.jsonc"
   ],
   "engines": {
-    "node": ">=20.18.1"
+    "node": ">=20.19.0"
   },
   "scripts": {
     "setup": "node cli/docslink.mjs init",

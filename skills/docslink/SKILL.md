@@ -24,10 +24,16 @@ you can find out by running a command.
 Use the first that works and keep using it:
 
 1. `docslink` on the PATH (`docslink --version`).
-2. `node <this skill's folder>/scripts/docslink.mjs`. The skill also carries the
-   Worker's code (`src/`, `public/`, `migrations/`), so it can set up and
-   deploy; wrangler comes from npx the first time.
-3. `npx docslink`.
+2. `npx --yes docslink@latest`: the full package, and the one to use for
+   `sign setup` (making a signing certificate needs the package's
+   dependencies).
+3. Only without network access to npm: `node <this skill's folder>/scripts/docslink.mjs`.
+   The skill carries the CLI and the Worker's code, so it can set up, deploy
+   and share, but not run `sign setup`.
+
+When the user must run a command in their own terminal (the mail password),
+give it in this same form, e.g. `npx --yes docslink@latest email …`: plain
+`docslink` is often not on their PATH.
 
 Use `--json` on `share`, `links`, `stats`, `visits`, `alerts`, `doctor`,
 `config` and `unshare`, and read the result. (`init`, `deploy`, `dashboard`
@@ -55,8 +61,9 @@ point them to their dashboard.
 
 ## 2. Setup, done with the user
 
-Needs Node 20.18.1 or newer (`nodeOk`). If it's missing, tell the user to install Node from
-nodejs.org and stop.
+Needs Node 20.19 or newer (`nodeOk`). If `nodeOk` is false, stop and tell the
+user to install Node 22 LTS: from nodejs.org, or `nvm install 22 && nvm use
+22` if they use nvm (`~/.nvm` exists). Continue once `doctor` says `nodeOk`.
 
 **Ask first, in one question set:**
 
@@ -76,7 +83,9 @@ nodejs.org and stop.
 4. **Email alerts?** "Email you when someone reads a link?" Options: *yes, when
    they finish reading* (recommended: one email per visit with time per page),
    *yes, as soon as they open*, *no*. If yes, ask **which addresses** (suggest
-   the user's own email if you know it).
+   the user's own email if you know it). Email goes through their own mail account
+   (section 5): they'll need its SMTP login, for Gmail an app password, typed
+   into their own terminal, never the chat.
 5. **Name shown to readers**: in browser tabs and link previews (a LinkedIn or
    WhatsApp card shows it), e.g. "Acme". Suggest their company name; it's
    guessed from the domain if they skip it. Pass `--site-name "Acme"`.
@@ -258,13 +267,15 @@ docslink share "/path/Deck.pdf" --title "Acme proposal" --json
 - Who a link is for stays private: it isn't in the link's address or anything
   the reader can see.
 
-Give the user the links as a short list (name → URL), ready to paste. Never
-invent a URL; only use the ones in the JSON.
+Give the user the links as a short list (name → URL), ready to paste. docslink
+never sends them: the user sends each link themself (email, chat), even when
+they told you the person's email address. Never invent a URL; only use the
+ones in the JSON.
 
 ## 4. Who viewed what
 
 ```bash
-docslink stats --json                 # one row per link: visits, active_seconds, pages_seen/total_pages, completed (count), downloads (count), where, recipient
+docslink stats --json                 # one row per viewed link (a link nobody opened yet is not listed): visits, active_seconds, pages_seen/total_pages, completed (count), downloads (count), where, recipient
 docslink stats <slug> --json          # { link, pages: [{page, seconds, views}], visits: [...] }
 docslink visits --since 24h --json    # recent visits across all links
 docslink links --json                 # every link, who it's for, URL
@@ -293,7 +304,7 @@ in its settings. Two ways to send; pick for the user, don't ask:
   `smtp.zoho.com`, Fastmail `smtp.fastmail.com`. The password must never pass
   through the chat (not as a message, not inside a `!` command, never as an
   argument). Ask the user to open their own terminal and run
-  `docslink email --smtp-host smtp.gmail.com --smtp-user you@their-domain`
+  `npx --yes docslink@latest email --smtp-host smtp.gmail.com --smtp-user you@their-domain`
   (add `--smtp-port 465` for TLS from the start; port 25 is blocked); it asks
   for the password without showing it. (On a Mac, alternatively: copy the
   password, then `! pbpaste | docslink email --smtp-host … --smtp-user …`.)
@@ -393,10 +404,12 @@ one button, a footer "Sent with docslink". Owners usually want their own name
 and colour on them, and some want their own words. Do this once when email
 or signing is first set up, and whenever the user asks to change an email.
 
-1. **Show them.** `docslink email preview --json` writes every email (invite,
-   your turn, reminder, code, signed receipt, signed copy, cancelled, the
-   "ready to finish" notice, a link-read alert) with sample details to a
-   folder and opens it in the browser; the JSON lists each subject. Tell the
+1. **Show them.** `docslink email preview --json` writes all ten emails
+   (invite, your turn, reminder, code, signed receipt, signed copy, signed
+   copy with a large PDF, cancelled, the "ready to finish" notice, a link-read
+   alert) with sample details to a folder (`dir` in the JSON; under the
+   config folder unless `--out <dir>`) and opens it in the user's browser
+   (`--no-open` if there is no browser to open); the JSON lists each subject. Tell the
    user it's open and what each email is for, in a line each. To see them in
    a real inbox, `docslink email preview --send [address] --json` mails all
    ten there (subjects start with [Preview]; their first alert address by
@@ -462,3 +475,5 @@ the user to it whenever they want to look for themselves.
 - Only upload files the user asked you to share. Links are unlisted, not
   secret: anyone with a URL can open it.
 - Put nothing in titles that the reader shouldn't see.
+- `signing-cert.pem` in the config folder is only the public certificate;
+  the signing key lives as a Worker secret and is never written to disk.

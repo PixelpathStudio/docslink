@@ -336,7 +336,7 @@ async function cmdDoctor(args) {
 	const who = await whoami();
 	const report = {
 		node,
-		nodeOk: ((m, n, p) => m > 20 || (m === 20 && (n > 18 || (n === 18 && p >= 1))))(...node.split(".").map(Number)),
+		nodeOk: ((m, n) => m > 20 || (m === 20 && n >= 19))(...node.split(".").map(Number)),
 		wrangler: w.cmd === process.execPath ? "installed" : "via npx",
 		loggedIn: who.loggedIn,
 		email: who.email,
@@ -368,7 +368,7 @@ async function cmdDoctor(args) {
 	}
 	out(args, report, () =>
 		[
-			`Node        ${node} ${report.nodeOk ? "ok" : "(needs 20.18.1+)"}`,
+			`Node        ${node} ${report.nodeOk ? "ok" : "(needs 20.19+; Node 22 LTS recommended)"}`,
 			`wrangler    ${report.wrangler}`,
 			`Cloudflare  ${who.loggedIn ? `logged in${who.email ? ` as ${who.email}` : ""}` : "not logged in"}`,
 			...(who.accounts.length ? [`Accounts    ${who.accounts.map((a) => `${a.name} (${a.id})`).join(", ")}`] : []),
@@ -493,7 +493,7 @@ async function cmdInit(args) {
 	else console.log(`The Worker didn't answer yet; a new workers.dev address or custom domain can take a minute or two. Try \`docslink links\` shortly.`);
 
 	if (okay) await fetch(`${cfg.url}/api/settings`, { method: "PUT", headers: { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ publicUrl: cfg.url }) }).catch(() => {});
-	console.log(`\ndocslink is live at ${cfg.url}\n\nDashboard:      docslink dashboard   (${cfg.url}/dashboard)\nShare a file:   docslink share deck.pdf --title "Our deck" [--for "Jane, Acme; Raj, Beta"]\nEmail alerts:   docslink email --provider cloudflare --from alerts@${cfg.domain ? cfg.domain.split(".").slice(-2).join(".") : "yourdomain.com"}\n                docslink alerts --to you@yourdomain.com\n`);
+	console.log(`\ndocslink is live at ${cfg.url}\n\nDashboard:      docslink dashboard   (${cfg.url}/dashboard)\nShare a file:   docslink share deck.pdf --title "Our deck" [--for "Jane, Acme; Raj, Beta"]\nEmail:          docslink email --smtp-host smtp.gmail.com --smtp-user you@yourdomain.com   (your own mail account; asks for its password)\n                docslink alerts --to you@yourdomain.com && docslink alerts test\n`);
 }
 
 function step(s) {
@@ -801,6 +801,7 @@ async function cmdEmail(args) {
 	const t = target(args);
 	const cfg = loadConfig();
 	let from = args.from ? String(args.from) : undefined;
+	let savedSecrets = false;
 	if (provider === "smtp") {
 		const host = String(args["smtp-host"] || "");
 		const user = String(args["smtp-user"] || "");
@@ -817,6 +818,7 @@ async function cmdEmail(args) {
 			password = await askHidden(`Password for ${user} on ${host} (for Gmail, an app password; it won't be shown): `);
 		if (!password) fail("No password given.");
 		if (!cfg.databaseId) fail("Saving the mail login needs this machine's `docslink init`. Or add SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASSWORD as Worker secrets in the Cloudflare dashboard.");
+		savedSecrets = true;
 		step(`Saving the mail login as Worker secrets (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD)`);
 		await wrangler(["secret", "bulk", "-c", writeWranglerConfig(cfg)], {
 			input: JSON.stringify({ SMTP_HOST: host, SMTP_PORT: port, SMTP_USER: user, SMTP_PASSWORD: password }),
@@ -838,7 +840,13 @@ async function cmdEmail(args) {
 		step(provider === "cloudflare" ? "Adding Cloudflare email sending to the Worker" : "Removing Cloudflare email sending");
 		await wrangler(["deploy", "-c", writeWranglerConfig(cfg)], { quiet: !!args.json });
 	}
-	const s = await call(t, "PUT", "/api/settings", JSON.stringify({ publicUrl: t.url, email: { provider, ...(from !== undefined ? { from } : {}) } }), { "Content-Type": "application/json" });
+	let s = await call(t, "PUT", "/api/settings", JSON.stringify({ publicUrl: t.url, email: { provider, ...(from !== undefined ? { from } : {}) } }), { "Content-Type": "application/json" });
+	// New Worker secrets take a few seconds to reach the Worker: wait for them
+	// rather than report "not set" right after saving them.
+	for (let i = 0; provider === "smtp" && savedSecrets && !s.emailStatus.ready && i < 15; i++) {
+		await new Promise((r) => setTimeout(r, 2000));
+		s = await call(t, "GET", "/api/settings");
+	}
 	const sender = (from || "").match(/<([^>]+)>/)?.[1] || from || "";
 	out(args, s, () =>
 		[
@@ -1113,8 +1121,9 @@ async function run() {
 }
 
 run().catch((err) => {
-	if (err instanceof UserError) {
-		console.error(`docslink: ${err.message}`);
+	// One plain line, as the skill promises; DOCSLINK_DEBUG=1 for the stack.
+	if (err instanceof UserError || !process.env.DOCSLINK_DEBUG) {
+		console.error(`docslink: ${err?.message ?? err}`);
 		process.exit(1);
 	}
 	console.error(err);

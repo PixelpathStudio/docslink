@@ -33,8 +33,9 @@ for people changing the code.
    ```bash
    npx --yes docslink@latest doctor --json
    ```
-   If `configured` and `reachable` are both `true`, it's already set up. Skip to
-   step 6.
+   If `nodeOk` is `false`, stop and ask the user to install Node 22 LTS
+   (nodejs.org, or `nvm install 22` with nvm). If `configured` and `reachable`
+   are both `true`, it's already set up. Skip to step 6.
 3. **Read the installed `SKILL.md` and follow it.** It is in the folder from
    step 1, for example `~/.claude/skills/docslink/SKILL.md`. Read it now,
    because a skill installed during this chat may not load until the next one.
@@ -54,7 +55,11 @@ for people changing the code.
      See [Your own domain](#your-own-domain).
    - Which Cloudflare account, if they have several.
    - Whether they want an email when someone reads a link, and to which
-     addresses.
+     addresses. Email (alerts and signing) goes through their own mail
+     account over SMTP. They type its password, for Gmail an app password
+     (needs 2-Step Verification), into their own terminal; SKILL.md section 5
+     has the command. Then show them every email with `docslink email preview`
+     and offer their own brand and wording (SKILL.md section 7).
    - The name readers see in link previews (`--site-name`).
 5. **Run `docslink init`.** It opens Cloudflare's login page in the user's
    browser. Tell the user to click **Allow** there. They do this themselves,
@@ -101,7 +106,7 @@ runs on Cloudflare's free tier.
 *AI agents: use the [steps above](#installing-with-claude-code-or-codex-for-ai-agents)
 instead. They ask the user first.*
 
-You need Node 20.18.1 or newer and a Cloudflare account (the free plan is
+You need Node 20.19 or newer (22 LTS recommended) and a Cloudflare account (the free plan is
 enough).
 
 ```bash
@@ -397,7 +402,7 @@ Copies attach the signed PDF, its certificate and the evidence file when they
 total 256 KB or less; a larger signed PDF comes as a 7-day download link
 (attaching it would use too much of the Free plan's CPU). Sending over SMTP
 costs more Worker CPU than a plain web request: a run that sends email
-measured 10-15 ms, a little over the Free plan's nominal 10 ms. Cloudflare
+measured 10-20 ms, a little over the Free plan's nominal 10 ms. Cloudflare
 didn't refuse any in testing, but on a busy install Workers Paid ($5 a month)
 removes the question.
 
@@ -448,6 +453,20 @@ link records anonymous reading statistics.
 ## Costs and limits (and the lessons behind them)
 
 Everything fits in Cloudflare's free tier for normal use. Things that matter:
+
+- **One card, no charge:** switching on R2 asks for a card once; nothing is
+  charged within its free 10 GB. A workers.dev address is free; your own
+  domain needs one you already own.
+- **Email is your own mail account,** so its limits apply (Gmail about 500 a
+  day; docslink keeps to 450, 50 of them saved for signing codes). Some Google
+  Workspace admins turn app passwords off; then use another mail server.
+- **Sending email costs more CPU.** A run that sends email over SMTP takes
+  about 10-20 ms of Worker CPU (TLS runs inside the Worker), above the Free
+  plan's nominal 10 ms. Cloudflare refused none in testing, but that isn't
+  promised; Workers Paid ($5 a month) removes the question.
+- **One owner key per deployment.** A team shares one deployment by sharing
+  its key (for example `install-skill --zip … --with-token`); there are no
+  separate users or roles yet.
 
 - **D1 is read only by `/api/*`.** Viewers cause writes only (one batch per
   event flush). The free tier allows 5M rows read a day.
