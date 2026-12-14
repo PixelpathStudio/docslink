@@ -1,6 +1,6 @@
 {
   "name": "docslink",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Share PDFs and videos as tracked links from your own Cloudflare account: a viewer, first-party view analytics, a CLI and an Agent Skill.",
   "license": "MIT",
   "type": "module",
