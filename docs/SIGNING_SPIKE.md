@@ -2,7 +2,7 @@
 
 Results of the spike in [SIGNING_PLAN.md §7.1](SIGNING_PLAN.md). **Part A**
 (everything that runs locally) is done. **Part B** (a real Cloudflare Free
-account) was run on 13 Dec 2026; see below. Resend delivery is still untested.
+account) was run on 13 Dec 2026; see below. Email delivery over SMTP was tested live on 14 Dec 2026 (SIGNING_PLAN §19 item 36).
 
 Run it yourself:
 
@@ -142,7 +142,7 @@ didn't complete, see below).
 | 2 | CPU p99 ≤ 6 ms with a 2 MB contract | **Not met.** p50s are 1–12 ms; p90s reach 9–22 ms; 57 of 332 requests used over 10 ms (max 43). **None failed for CPU**: every one ended "ok" on Free. Free evidently tolerates these bursts today; that isn't documented, so it can't be relied on. |
 | 2 | Size where `/prepared` reaches 8 ms | Below 2.4 MB (17 ms there). The plan's rule ("cap below it") would mean a cap under 2 MB. |
 | 3 | Subrequests ≤ 45 per route | **Not measured** (no log API access). No "too many subrequests" errors seen. |
-| 6 | Resend delivery | **Not tested** (no key given). |
+| 6 | Email delivery | **Works over SMTP** (14 Dec 2026, Gmail, to the maintainer's own address): invite, code, copy with attachments, notices. Resend, never tested, was replaced by SMTP; CPU in SIGNING_PLAN §19 item 36. |
 | 8 | Bucket lock on Free | **Works**, with a catch: while a rule is on, a delete is refused (an overwrite gets 409 "The object is locked by the bucket policy"; wrangler's delete printed "Delete complete" but the object stayed). **The owner can remove the rule** at any time, and the object then deletes normally. |
 | 8 | Rate Limiting binding | **Not tested** (not in the approved scope). The D1 per-IP counter that replaces it worked live (8 of 12 rapid `/verify/check` calls refused). |
 | – | Integrity signature | Every finished file: pdfsig "Signature is Valid", `sign verify` passes (after the fix below). |
@@ -179,5 +179,5 @@ no lock rules left; `wrangler d1 list` and `r2 bucket list` show no
 `signtest`; the workers.dev address returns 404; the local config with the
 test token deleted.
 
-**Still open:** Acrobat check, subrequest counts, Resend delivery to Gmail,
-Outlook and iCloud, the Rate Limiting binding, and finishes over 6 MB.
+**Still open:** Acrobat check, subrequest counts, delivery to Outlook and
+iCloud inboxes (Gmail works), the Rate Limiting binding, and finishes over 6 MB.

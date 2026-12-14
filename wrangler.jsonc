@@ -43,7 +43,7 @@
 	"triggers": { "crons": ["*/10 * * * *"] },
 
 	// To send alerts with Cloudflare Email Routing (free; your domain on Cloudflare,
-	// Email Routing on), uncomment. Or set a RESEND_API_KEY secret to use Resend.
+	// Email Routing on), uncomment. Or send through your own mail account: `docslink email --smtp-host …`.
 	// "send_email": [{ "name": "EMAIL" }],
 
 	"vars": {
@@ -57,6 +57,7 @@
 	},
 
 	// Secrets: DOCSLINK_TOKEN (required: unlocks /api/* and the dashboard),
-	// RESEND_API_KEY (optional: email alerts through Resend).
+	// SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD (optional: emails through your
+	// own mail account; set by `docslink email --smtp-host …`).
 	"observability": { "logs": { "enabled": true } }
 }

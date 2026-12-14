@@ -20,8 +20,7 @@ account, and runs only with the owner's OK for that account.
 ## Part B: live Free account (before a release leaves preview)
 
 **Run once, 13 Dec 2026** (results in docs/SIGNING_SPIKE.md Part B): CPU per
-route measured; lock tested; cleanup done. Still open: subrequests, Resend
-delivery, Rate Limiting binding, finishes over 6 MB, Acrobat. Lessons for the
+route measured; lock tested; cleanup done. Email over SMTP (Gmail) tested live 14 Dec. Still open: subrequests, Rate Limiting binding, finishes over 6 MB, Acrobat. Lessons for the
 next run: always pass `--no-lock` to test setups, and reset or redeploy the
 Worker before clock-dependent checks (the test clock is per isolate).
 
@@ -33,7 +32,8 @@ email goes only to the owner's own address.
 1. a Worker on `workers.dev` (no custom domain, no DNS change);
 2. an R2 bucket and a D1 database for it;
 3. Worker secrets: the owner token, a self-signed signing certificate and
-   key, and (only for criterion 6) a Resend API key the owner pastes in;
+   key, and (only for criterion 6) the owner's SMTP login, the password typed by
+   the owner into a hidden prompt;
 4. **no bucket lock on `sealed/`**: a lock can't be removed or shortened, and
    would keep the throwaway bucket alive for years. Criterion 8 is checked
    with a 1-day lock on a separate `locktest/` prefix instead.
@@ -60,7 +60,8 @@ email goes only to the owner's own address.
    lists and deletes through its binding), then `wrangler r2 bucket delete`;
 3. `wrangler d1 delete docslink-signtest-<random>`;
 4. remove the local config folder the run used;
-5. the Resend key stays the owner's; nothing is created in Resend.
+5. the SMTP login was only a secret of the deleted Worker; nothing else
+   holds it.
 
 Results go to docs/SIGNING_SPIKE.md (measured vs assumed), and the plan's §19
 records any change they force.

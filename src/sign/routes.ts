@@ -1,6 +1,7 @@
 // Signing routes (docs/SIGNING_PLAN.md §4).
 //
 // Signer (public, the token in the path is the signer's own link):
+//   GET  /c/<id>/pdf/<expiry>/<sig>   a large signed PDF, linked from the copy email (7 days)
 //   GET  /s/<token>                 the signing page
 //   POST /s/<token>/open            title, sender, masked email, state, consent text
 //   POST /s/<token>/otp             email a 6-digit code
@@ -11,9 +12,9 @@
 //   POST /s/<token>/sign            {fields, signature, initials?, method}
 //   POST /s/<token>/decline         {reason}
 //   GET  /s/<token>/final?f=pdf|certificate|evidence   after completion (session)
-//   GET  /c/<id>/<file>/<expiry>/<sig>   copy attachments for Resend (7 days)
 // Owner (bearer token): /api/sign/…
 
+import { smtpMissing, smtpSummary } from "../mail";
 import { readSettings as readAlertSettings } from "../alerts";
 import { assemble, type CertInfo, certInfo, importSigningKey, keyMatchesCert, pemToDer, signCms, toHex } from "./cms";
 import { getTimestamp } from "./tsa";
@@ -30,7 +31,7 @@ import {
 	noticeMail,
 	readSignSettings,
 	receiptMail,
-	resendUsedToday,
+	emailsUsedToday,
 	sendCodeNow,
 	type SignSettings,
 	writeSignSettings,
@@ -59,7 +60,6 @@ import {
 } from "./store";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{40,64}$/;
-const ID_RE = /^sr_[a-z2-7]{26}$/;
 const EMAIL_RE = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 const OTP_MINUTES = 10;
 const OTP_TRIES = 5;
@@ -69,9 +69,11 @@ const CODES_PER_HOUR = 3;
 const CODES_PER_DAY = 5;
 const CODES_PER_REQUEST_DAY = 15;
 const RESEND_WAIT_SECONDS = 60;
+const ID_RE = /^sr_[a-z2-7]{26}$/;
+/** How long a copy's download link for a large signed PDF works. */
+const COPY_DAYS = 7;
 const MAX_SIGNERS = 10;
 const MAX_PNG = 200 * 1024;
-const COPY_DAYS = 7;
 const FINAL_DAYS = 365;
 
 // ── responses ────────────────────────────────────────────────────────────────
@@ -655,12 +657,10 @@ function publicBase(request: Request, s: SignSettings): string {
 	return (s.publicUrl || new URL(request.url).origin).replace(/\/+$/, "");
 }
 
-// ── copy links (for Resend attachments) ─────────────────────────────────────
+// ── copy links (a signed PDF too large to attach) ───────────────────────────
 
 const COPY_FILES: Record<string, { key: keyof RequestRow; name: (r: RequestRow) => string; type: string }> = {
 	pdf: { key: "final_key", name: (r) => `${safeName(r.title)} (signed).pdf`, type: "application/pdf" },
-	certificate: { key: "cert_key", name: () => "certificate.pdf", type: "application/pdf" },
-	evidence: { key: "evidence_key", name: () => "evidence.json", type: "application/json" },
 };
 
 async function copyUrl(env: SignEnv, base: string, id: string, file: string): Promise<string> {
@@ -675,7 +675,7 @@ export async function copyRoute(env: SignEnv, id: string, file: string, exp: str
 	const want = (await hmacHex(await installSecret(env), `copy:${id}:${file}:${exp}`)).slice(0, 32);
 	if (!timingSafeEqualHex(want, sig)) return new Response("Not found", { status: 404 });
 	const req = await getRequest(env, id);
-	const key = req?.[f.key] as string | null | undefined;
+	const key = req?.status === "completed" ? (req[f.key] as string | null | undefined) : null;
 	const obj = key ? await env.DOCS.get(key) : null;
 	if (!req || !obj) return new Response("Not found", { status: 404 });
 	return new Response(obj.body, { headers: { ...NO_STORE, "Content-Type": f.type, "Content-Disposition": `attachment; filename="${f.name(req)}"` } });
@@ -1079,17 +1079,20 @@ async function complete(request: Request, env: SignEnv, req: RequestRow): Promis
 	await env.DOCS.put(evidenceKey, evidenceText, { httpMetadata: { contentType: "application/json" } });
 	await env.DOCS.put(certKey, certPdf, { httpMetadata: { contentType: "application/pdf" } });
 	const certSha = toHex(await sha256(certPdf));
-	const base = publicBase(request, settings);
-	const attach = async () => [
-		{ filename: `${safeName(req.title)} (signed).pdf`, path: await copyUrl(env, base, req.id, "pdf") },
-		{ filename: "certificate.pdf", path: await copyUrl(env, base, req.id, "certificate") },
-		{ filename: "evidence.json", path: await copyUrl(env, base, req.id, "evidence") },
+	// Attached from the bucket when each copy is sent (the cron). A signed PDF
+	// too large to send within the Free plan's CPU comes as a link instead.
+	const small = file.length + certPdf.length + evidenceText.length <= settings.attachMaxBytes;
+	const pdfLink = small ? undefined : { href: await copyUrl(env, publicBase(request, settings), req.id, "pdf"), days: COPY_DAYS };
+	const attach = () => [
+		...(small ? [{ filename: `${safeName(req.title)} (signed).pdf`, key: req.final_key!, contentType: "application/pdf" }] : []),
+		{ filename: "certificate.pdf", key: certKey, contentType: "application/pdf" },
+		{ filename: "evidence.json", key: evidenceKey, contentType: "application/json" },
 	];
 	const verifyNote = "To check it yourself: npx docslink sign verify <signed.pdf> --evidence evidence.json";
 	const recipients = [...signers.map((s) => ({ name: s.name, email: s.email, sender: !!s.is_sender }))];
 	if (!recipients.some((r) => r.email === req.sender_email)) recipients.push({ name: req.sender_name, email: req.sender_email, sender: true });
 	const copies: D1PreparedStatement[] = [];
-	for (const r of recipients) copies.push(enqueue(env, settings, req.id, copyMail(r.email, r.name, req.title, req.sender_name, await attach(), verifyNote), r.sender));
+	for (const r of recipients) copies.push(enqueue(env, settings, req.id, copyMail(r.email, r.name, req.title, req.sender_name, attach(), verifyNote, pdfLink), r.sender));
 	// Claim the finish on its own, guarded on the exact prepared file, before
 	// any copy is queued or event written: only one complete ever goes on.
 	const claimed = await env.DB.prepare(
@@ -1311,7 +1314,7 @@ export async function handleSigner(request: Request, env: SignEnv, path: string)
 	if (m && (request.method === "GET" || request.method === "HEAD")) return null; // the page itself (index.ts serves sign.html)
 	m = path.match(/^\/s\/([A-Za-z0-9_-]+)\/(open|otp|verify|consent|doc|fields|sign|decline|final|paper)$/);
 	if (m) return withSignSchema(env, () => signerRoute(request, env, m![1], m![2]));
-	m = path.match(/^\/c\/(sr_[a-z2-7]+)\/(pdf|certificate|evidence)\/(\d+)\/([0-9a-f]+)$/);
+	m = path.match(/^\/c\/(sr_[a-z2-7]+)\/(pdf)\/(\d+)\/([0-9a-f]+)$/);
 	if (m && request.method === "GET") return withSignSchema(env, () => copyRoute(env, m![1], m![2], m![3], m![4]));
 	return null;
 }
@@ -1332,19 +1335,20 @@ export async function handleOwner(request: Request, env: SignEnv, url: URL): Pro
 			const s = await readSignSettings(env);
 			const ident = await signingIdentity(env);
 			const keyOk = typeof ident === "string" ? false : await keyMatchesCert(ident.key, ident.info).catch(() => false);
-			const used = await resendUsedToday(env).catch(() => ({ code: 0, other: 0 }));
+			const used = await emailsUsedToday(env).catch(() => ({ code: 0, other: 0 }));
 			const issues: string[] = [];
 			if (typeof ident === "string") issues.push(ident);
 			else if (!keyOk) issues.push("The signing key doesn't match the certificate. Run `docslink sign setup --rotate`.");
 			if (!s.senderEmail) issues.push("No sender name and email. Run `docslink sign setup`.");
 			const logMode = env.DOCSLINK_EMAIL_LOG === "1";
-			if (!logMode && !env.RESEND_API_KEY) issues.push("No RESEND_API_KEY: signers can't be emailed. Run `docslink sign setup`.");
+			const smtpGap = smtpMissing(env);
+			if (!logMode && smtpGap) issues.push(`Signers can't be emailed: ${smtpGap}`);
 			if (!logMode && !s.from) issues.push("No signing From address. Run `docslink sign setup`.");
 			return json({
 				ready: issues.length === 0,
 				issues,
 				certificate: typeof ident === "string" ? null : { subject: ident.info.commonName, fingerprint: fingerprintOf(ident.info), notAfter: ident.info.notAfter, keyType: ident.info.keyType, keyMatches: keyOk },
-				email: { resend: !!env.RESEND_API_KEY, cloudflare: !!env.EMAIL, log: logMode, from: s.from, sentToday: used, budget: s.resendDailyBudget, codeReserve: s.codeReserve },
+				email: { smtp: smtpSummary(env), cloudflare: !!env.EMAIL, log: logMode, from: s.from, sentToday: used, budget: s.dailyEmailBudget, codeReserve: s.codeReserve },
 				lock: s.lock,
 				retentionYears: s.retentionYears,
 				maxBytes: s.maxBytes,

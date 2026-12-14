@@ -8,12 +8,17 @@ PORT=${PORT:-8791}
 export DOCSLINK_CONFIG_DIR="$WORK/config" DOCSLINK_URL="http://localhost:$PORT" DOCSLINK_TOKEN="e2e-token-$$"
 UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 CLI="${DOCSLINK_CLI:-node cli/docslink.mjs}"
-cleanup() { [[ -n "${DEV_PID:-}" ]] && kill "$DEV_PID" 2>/dev/null; wait 2>/dev/null || true; rm -rf "$WORK"; }
+cleanup() { [[ -n "${SMTP_PID:-}" ]] && kill "$SMTP_PID" 2>/dev/null; [[ -n "${DEV_PID:-}" ]] && kill "$DEV_PID" 2>/dev/null; wait 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 pass() { printf '  ok  %s\n' "$1"; }
 die() { printf 'FAIL  %s\n' "$1" >&2; [[ -f "$WORK/dev.log" ]] && tail -20 "$WORK/dev.log" >&2; exit 1; }
 
-$CLI dev --port "$PORT" --dev-token "$DOCSLINK_TOKEN" --persist "$WORK/state" >"$WORK/dev.log" 2>&1 &
+# A local mail server: alerts go to it over SMTP (the Worker's real socket code).
+SMTP_MOCK_PORT=$((PORT + 100))
+node test/smtp-mock.mjs "$SMTP_MOCK_PORT" "$WORK/mail" mock-user "mock pass" >"$WORK/smtp.log" 2>&1 &
+SMTP_PID=$!
+SMTP_HOST=127.0.0.1 SMTP_PORT=$SMTP_MOCK_PORT SMTP_USER=mock-user SMTP_PASSWORD="mock pass" SMTP_SECURE=off \
+	$CLI dev --port "$PORT" --dev-token "$DOCSLINK_TOKEN" --persist "$WORK/state" >"$WORK/dev.log" 2>&1 &
 DEV_PID=$!
 for _ in $(seq 60); do curl -sf "$DOCSLINK_URL/" >/dev/null 2>&1 && break; sleep 1; done
 curl -sf "$DOCSLINK_URL/" >/dev/null || die "wrangler dev did not start"
@@ -79,8 +84,29 @@ $CLI share "$WORK/Quarterly Review.pdf" --slug no-such-link-zz --json >/dev/null
 pass "personal links per recipient (--for), recipient never public, swap keeps details"
 
 [[ $($CLI alerts --to "owner@example.com" --on opened --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).alerts.to[0]') == owner@example.com ]] || die "alert settings"
-curl -s -X PUT -H "Authorization: Bearer $DOCSLINK_TOKEN" -H 'Content-Type: application/json' -d '{"email":{"provider":"cloudflare","from":"alerts@example.com"}}' "$DOCSLINK_URL/api/settings" >/dev/null
+curl -s -X PUT -H "Authorization: Bearer $DOCSLINK_TOKEN" -H 'Content-Type: application/json' -d '{"email":{"provider":"smtp","from":"Jörg Alerts <alerts@example.com>"}}' "$DOCSLINK_URL/api/settings" >/dev/null
 $CLI alerts test --json | grep -q '"sent": true' || die "test email"
+node -e '
+const fs = require("fs"), dir = process.argv[1];
+const assert = (c, m) => { if (!c) { console.error("FAIL  " + m); process.exit(1); } };
+const env = JSON.parse(fs.readFileSync(dir + "/1.json", "utf8"));
+const eml = fs.readFileSync(dir + "/1.eml", "latin1");
+assert(env.authed && env.mech === "PLAIN", "logged in to the mail server");
+assert(env.from === "<alerts@example.com>" && env.to[0] === "<owner@example.com>", "envelope " + JSON.stringify(env));
+assert(/^From: =\?UTF-8\?B\?[^\r\n]+<alerts@example\.com>$/m.test(eml), "encoded From header");
+const b64 = eml.split("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")[1].split("\r\n--")[0];
+assert(/^This is a test from .* Alerts will look like this/.test(Buffer.from(b64.replace(/\r\n/g, ""), "base64").toString()), "text body decodes");
+assert(eml.split("\r\n").every((l) => l.length <= 998), "no line over 998 characters");
+' "$WORK/mail"
+$CLI alerts --to "owner@example.com, second@example.com" --json >/dev/null
+$CLI alerts test --json | grep -q '"sent": true' || die "test email to two"
+$CLI alerts --to "owner@example.com" --json >/dev/null
+node -e '
+const fs = require("fs"), dir = process.argv[1];
+const a = JSON.parse(fs.readFileSync(dir + "/2.json", "utf8")), b = JSON.parse(fs.readFileSync(dir + "/3.json", "utf8"));
+if (!(a.inConnection === 1 && b.inConnection === 2 && b.to[0] === "<second@example.com>")) { console.error("FAIL  two recipients over one connection: " + JSON.stringify([a, b])); process.exit(1); }
+' "$WORK/mail"
+pass "alerts over SMTP: login, envelope, encoded headers, body; several emails share one connection"
 [[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') -ge 1 ]] || die "alert run sends"
 [[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') == 0 ]] || die "alert run repeats"
 pass "alerts: settings, test email, one email per visit"

@@ -1,23 +1,25 @@
 // Signing emails (docs/SIGNING_PLAN.md §9).
 //
-//   Signers (invites, codes, reminders, receipts, copies): Resend, from the
-//   install's verified domain. Free tier: 100 a day, 3,000 a month.
+//   Signers (invites, codes, reminders, receipts, copies): SMTP, through the
+//   install's own mail account (src/mail.ts).
 //   The sender (notices, the sender's copy): the Cloudflare email binding where
-//   set up (free; reaches verified addresses such as the sender's own), else Resend.
+//   set up (free; reaches verified addresses such as the sender's own), else SMTP.
 //
 // Codes are sent at once from /otp (the signer is waiting); everything else
-// goes into sign_outbox and the cron sends it, at most 20 per run. The day's
-// Resend budget (default 95) keeps 30 for codes, so invites and copies can
-// never use up the codes signers need.
+// goes into sign_outbox and the cron sends it, at most 20 per run, over one
+// mail-server connection. The day's email budget (default 450, under Gmail's
+// 500 a day) keeps 50 for codes, so invites and copies can never use up the
+// codes signers need.
 //
 // DOCSLINK_EMAIL_LOG=1 (local tests): nothing is sent; each email is written to
 // R2 test/outbox/<time>-<kind>-<to>.json.
 
 import { EmailMessage } from "cloudflare:email";
+import { type Attachment, SmtpConnection, addressOf, buildMime, smtpSend } from "../mail";
 import { type SignEnv, now, nowIso } from "./store";
 
 export interface SignSettings {
-	/** From address for signer emails, e.g. "Acme <sign@acme.com>" (a Resend-verified domain). */
+	/** From address for signer emails, e.g. "Acme <sign@acme.com>": the SMTP account's own address or one of its aliases. */
 	from: string;
 	replyTo: string;
 	senderName: string;
@@ -26,8 +28,13 @@ export interface SignSettings {
 	remindMax: number;
 	expiresInDays: number;
 	retentionYears: number;
-	resendDailyBudget: number;
+	/** Emails a day, at most (codes included). Keep it under your mail provider's limit. */
+	dailyEmailBudget: number;
 	codeReserve: number;
+	/** Copies attach the signed PDF only up to this many bytes (all files together);
+	 * above it the PDF comes as a 7-day link. Sending a 1.4 MB attachment over SMTP
+	 * took 20+ ms of CPU on the live Free run (14 Dec 2026). */
+	attachMaxBytes: number;
 	/** Largest prepared file /prepared accepts, in bytes (Free plan CPU). */
 	maxBytes: number;
 	lock: "on" | "off" | "unavailable";
@@ -45,8 +52,9 @@ export const DEFAULT_SIGN_SETTINGS: SignSettings = {
 	remindMax: 3,
 	expiresInDays: 30,
 	retentionYears: 7,
-	resendDailyBudget: 95,
-	codeReserve: 30,
+	dailyEmailBudget: 450,
+	codeReserve: 50,
+	attachMaxBytes: 256 * 1024,
 	// 2 MB, to stay inside Workers Free: on the live Free run (13 Dec 2026)
 	// /prepared took 17 ms of CPU at 2.4 MB. Raise it only on a paid plan.
 	maxBytes: 2 * 1024 * 1024,
@@ -92,8 +100,9 @@ export async function writeSignSettings(env: SignEnv, input: Record<string, unkn
 		["remindMax", 0, 10],
 		["expiresInDays", 1, 365],
 		["retentionYears", 1, 30],
-		["resendDailyBudget", 5, 100000],
+		["dailyEmailBudget", 5, 100000],
 		["codeReserve", 1, 100000],
+		["attachMaxBytes", 0, 20 * 1024 * 1024],
 		["maxBytes", 100_000, 50 * 1024 * 1024],
 	] as const) {
 		const err = num(k, lo, hi);
@@ -107,7 +116,7 @@ export async function writeSignSettings(env: SignEnv, input: Record<string, unkn
 	if (next.from && !EMAIL_RE.test(fromAddr)) return `Not a sender address: ${next.from}`;
 	if (next.senderEmail && !EMAIL_RE.test(next.senderEmail)) return `Not an email address: ${next.senderEmail}`;
 	if (next.replyTo && !EMAIL_RE.test(next.replyTo)) return `Not an email address: ${next.replyTo}`;
-	if (next.codeReserve >= next.resendDailyBudget) return "codeReserve must be below resendDailyBudget";
+	if (next.codeReserve >= next.dailyEmailBudget) return "codeReserve must be below dailyEmailBudget";
 	await env.DOCS.put("config/signing.json", JSON.stringify(next, null, 2), { httpMetadata: { contentType: "application/json" } });
 	return next;
 }
@@ -116,7 +125,7 @@ export async function writeSignSettings(env: SignEnv, input: Record<string, unkn
 
 const today = () => nowIso().slice(0, 10);
 
-export async function resendUsedToday(env: SignEnv): Promise<{ code: number; other: number }> {
+export async function emailsUsedToday(env: SignEnv): Promise<{ code: number; other: number }> {
 	const { results } = await env.DB.prepare("SELECT kind, sent FROM sign_email_days WHERE day = ?").bind(today()).all<{ kind: string; sent: number }>();
 	return {
 		code: results.find((r) => r.kind === "code")?.sent ?? 0,
@@ -124,12 +133,12 @@ export async function resendUsedToday(env: SignEnv): Promise<{ code: number; oth
 	};
 }
 
-/** Whether a Resend email of this kind fits today's budget. Codes may use the
+/** Whether an email of this kind fits today's budget. Codes may use the
  * whole budget; everything else stops at budget − reserve. */
 export function fitsBudget(s: SignSettings, used: { code: number; other: number }, kind: "code" | "other"): boolean {
 	const total = used.code + used.other;
-	if (total >= s.resendDailyBudget) return false;
-	if (kind === "other") return used.other < s.resendDailyBudget - s.codeReserve;
+	if (total >= s.dailyEmailBudget) return false;
+	if (kind === "other") return used.other < s.dailyEmailBudget - s.codeReserve;
 	return true;
 }
 
@@ -148,21 +157,34 @@ export interface Mail {
 	subject: string;
 	text: string;
 	html: string;
-	/** Resend `path` attachments: URLs Resend fetches. */
-	attachments?: { filename: string; path: string }[];
+	/** Files from the bucket, attached when the email is sent. */
+	attachments?: { filename: string; key: string; contentType: string }[];
 	replyTo?: string;
 	/** The sender's display name for From. */
 	fromName?: string;
 }
 
-export type Provider = "resend" | "cloudflare" | "log";
+export type Provider = "smtp" | "cloudflare" | "log";
 
-/** How an email to `to` goes out. Signers always through Resend; the sender
+/** How an email to `to` goes out. Signers always through SMTP; the sender
  * through the Cloudflare binding where it exists. */
 export function providerFor(env: SignEnv, s: SignSettings, toSender: boolean): Provider {
 	if (env.DOCSLINK_EMAIL_LOG === "1") return "log";
 	if (toSender && env.EMAIL) return "cloudflare";
-	return "resend";
+	return "smtp";
+}
+
+/** Outbox rows queued by 0.5.0 say "resend": they go by SMTP now. */
+const asProvider = (p: string): Provider => (p === "cloudflare" || p === "log" ? p : "smtp");
+
+async function loadAttachments(env: SignEnv, m: Mail): Promise<Attachment[]> {
+	const out: Attachment[] = [];
+	for (const a of m.attachments ?? []) {
+		const obj = await env.DOCS.get(a.key);
+		if (!obj) throw new Error(`attachment ${a.filename} is missing from the bucket`);
+		out.push({ filename: a.filename, contentType: a.contentType, data: new Uint8Array(await obj.arrayBuffer()) });
+	}
+	return out;
 }
 
 function fromHeader(s: SignSettings, name?: string): string {
@@ -171,39 +193,37 @@ function fromHeader(s: SignSettings, name?: string): string {
 	return `${display} via docslink <${addr}>`;
 }
 
-export async function deliver(env: SignEnv, s: SignSettings, provider: Provider, m: Mail): Promise<void> {
+export async function deliver(env: SignEnv, s: SignSettings, provider: Provider, m: Mail, smtp?: SmtpConnection): Promise<void> {
+	if (provider !== "log" && !s.from) throw new Error("No signing sender address is set. Run `docslink sign setup`.");
+	const out = {
+		from: fromHeader(s, m.fromName),
+		to: m.to,
+		replyTo: m.replyTo,
+		subject: m.subject,
+		text: m.text,
+		html: m.html,
+		attachments: await loadAttachments(env, m),
+	};
 	if (provider === "log") {
+		// The whole message is built here too, so tests see what would be sent.
+		const raw = buildMime(out);
 		const key = `test/outbox/${nowIso()}-${m.kind}-${m.to.replace(/[^a-z0-9@.-]/gi, "_")}-${crypto.randomUUID().slice(0, 6)}.json`;
-		await env.DOCS.put(key, JSON.stringify({ ...m, provider, from: fromHeader(s, m.fromName) }));
+		const files = await Promise.all(out.attachments.map(async (a) => ({ filename: a.filename, size: a.data.length, sha256: [...new Uint8Array(await crypto.subtle.digest("SHA-256", a.data))].map((b) => b.toString(16).padStart(2, "0")).join("") })));
+		await env.DOCS.put(key, JSON.stringify({ ...m, provider, from: out.from, files, rawSize: raw.length, raw: raw.length < 200_000 ? raw : undefined }));
 		return;
 	}
-	if (!s.from) throw new Error("No signing sender address is set. Run `docslink sign setup`.");
 	if (provider === "cloudflare") {
-		const fromAddr = s.from.match(/<([^>]+)>\s*$/)?.[1] ?? s.from;
-		await env.EMAIL!.send(new EmailMessage(fromAddr, m.to, rawMessage(fromHeader(s, m.fromName), m.to, m.subject, m.text, m.html, m.replyTo)));
+		await env.EMAIL!.send(new EmailMessage(addressOf(s.from), m.to, buildMime(out)));
 		return;
 	}
-	if (!env.RESEND_API_KEY) throw new Error("RESEND_API_KEY isn't set. Run `docslink sign setup`.");
-	const res = await fetch("https://api.resend.com/emails", {
-		method: "POST",
-		headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-		body: JSON.stringify({
-			from: fromHeader(s, m.fromName),
-			to: [m.to],
-			subject: m.subject,
-			text: m.text,
-			html: m.html,
-			...(m.replyTo ? { reply_to: m.replyTo } : {}),
-			...(m.attachments?.length ? { attachments: m.attachments } : {}),
-		}),
-	});
-	if (!res.ok) throw new Error(`Resend said ${res.status}: ${(await res.text()).slice(0, 200)}`);
+	if (smtp) await smtp.send(out);
+	else await smtpSend(env, out);
 }
 
 /** Sends a code now (inside /otp), within the day's budget. */
 export async function sendCodeNow(env: SignEnv, s: SignSettings, m: Mail): Promise<"sent" | "over-budget"> {
 	const provider = providerFor(env, s, false);
-	if (provider === "resend" && !fitsBudget(s, await resendUsedToday(env), "code")) return "over-budget";
+	if (provider === "smtp" && !fitsBudget(s, await emailsUsedToday(env), "code")) return "over-budget";
 	await deliver(env, s, provider, m);
 	await countSent(env, "code").run();
 	return "sent";
@@ -230,80 +250,42 @@ export async function drainOutbox(env: SignEnv, limit = CRON_EMAIL_BUDGET): Prom
 		"SELECT id, request_id, kind, to_email, provider, payload, attempts FROM sign_outbox WHERE sent_at IS NULL AND not_before <= ? AND attempts < 5 ORDER BY id LIMIT ?",
 	)
 		.bind(nowIso(), limit)
-		.all<{ id: number; request_id: string; kind: string; to_email: string; provider: Provider; payload: string; attempts: number }>();
-	let used = results.some((r) => r.provider === "resend") ? await resendUsedToday(env) : { code: 0, other: 0 };
+		.all<{ id: number; request_id: string; kind: string; to_email: string; provider: string; payload: string; attempts: number }>();
+	let used = results.some((r) => asProvider(r.provider) === "smtp") ? await emailsUsedToday(env) : { code: 0, other: 0 };
 	let sent = 0;
 	let failed = 0;
 	let deferred = 0;
-	for (const r of results) {
-		const m = JSON.parse(r.payload) as Mail;
-		const provider = env.DOCSLINK_EMAIL_LOG === "1" ? "log" : r.provider;
-		if (provider === "resend" && !fitsBudget(s, used, "other")) {
-			deferred++;
-			continue;
+	// One mail-server connection for the whole run (connecting is most of the CPU).
+	const smtp = new SmtpConnection(env);
+	try {
+		for (const r of results) {
+			const m = JSON.parse(r.payload) as Mail;
+			const provider = env.DOCSLINK_EMAIL_LOG === "1" ? "log" : asProvider(r.provider);
+			if (provider === "smtp" && !fitsBudget(s, used, "other")) {
+				deferred++;
+				continue;
+			}
+			try {
+				await deliver(env, s, provider, m, smtp);
+				await env.DB.batch([
+					env.DB.prepare("UPDATE sign_outbox SET sent_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?").bind(nowIso(), r.id),
+					...(provider === "smtp" ? [countSent(env, "other")] : []),
+				]);
+				if (provider === "smtp") used = { ...used, other: used.other + 1 };
+				sent++;
+			} catch (err) {
+				failed++;
+				// Retry later: 10 min, then 1 h, 6 h, 24 h.
+				const wait = [10, 60, 360, 1440][Math.min(r.attempts, 3)] * 60_000;
+				await env.DB.prepare("UPDATE sign_outbox SET attempts = attempts + 1, error = ?, not_before = ? WHERE id = ?")
+					.bind(String((err as Error).message ?? err).slice(0, 300), new Date(now().getTime() + wait).toISOString(), r.id)
+					.run();
+			}
 		}
-		try {
-			await deliver(env, s, provider, m);
-			await env.DB.batch([
-				env.DB.prepare("UPDATE sign_outbox SET sent_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?").bind(nowIso(), r.id),
-				...(provider === "resend" ? [countSent(env, "other")] : []),
-			]);
-			if (provider === "resend") used = { ...used, other: used.other + 1 };
-			sent++;
-		} catch (err) {
-			failed++;
-			// Retry later: 10 min, then 1 h, 6 h, 24 h.
-			const wait = [10, 60, 360, 1440][Math.min(r.attempts, 3)] * 60_000;
-			await env.DB.prepare("UPDATE sign_outbox SET attempts = attempts + 1, error = ?, not_before = ? WHERE id = ?")
-				.bind(String((err as Error).message ?? err).slice(0, 300), new Date(now().getTime() + wait).toISOString(), r.id)
-				.run();
-		}
+	} finally {
+		await smtp.close();
 	}
 	return { sent, failed, deferred };
-}
-
-// ── raw MIME for the Cloudflare binding ─────────────────────────────────────
-
-function b64(s: string): string {
-	const bytes = new TextEncoder().encode(s);
-	let bin = "";
-	for (const b of bytes) bin += String.fromCharCode(b);
-	return btoa(bin).replace(/.{76}/g, "$&\r\n");
-}
-
-function encodeHeader(s: string): string {
-	if (/^[\x20-\x7e]*$/.test(s)) return s;
-	return `=?UTF-8?B?${b64(s).replace(/\r\n/g, "")}?=`;
-}
-
-function rawMessage(from: string, to: string, subject: string, text: string, html: string, replyTo?: string): string {
-	const boundary = `b-${crypto.randomUUID()}`;
-	const m = from.match(/^(.*)<([^>]+)>$/);
-	const fromHdr = m ? `${encodeHeader(m[1].trim())} <${m[2]}>` : from;
-	const domain = (from.match(/@([^>\s]+)/)?.[1] ?? "docslink.local").trim();
-	return [
-		`From: ${fromHdr}`,
-		`To: ${to}`,
-		...(replyTo ? [`Reply-To: ${replyTo}`] : []),
-		`Subject: ${encodeHeader(subject)}`,
-		`Date: ${new Date().toUTCString()}`,
-		`Message-ID: <${crypto.randomUUID()}@${domain}>`,
-		"MIME-Version: 1.0",
-		`Content-Type: multipart/alternative; boundary="${boundary}"`,
-		"",
-		`--${boundary}`,
-		"Content-Type: text/plain; charset=UTF-8",
-		"Content-Transfer-Encoding: base64",
-		"",
-		b64(text),
-		`--${boundary}`,
-		"Content-Type: text/html; charset=UTF-8",
-		"Content-Transfer-Encoding: base64",
-		"",
-		b64(html),
-		`--${boundary}--`,
-		"",
-	].join("\r\n");
 }
 
 // ── templates ────────────────────────────────────────────────────────────────
@@ -423,14 +405,26 @@ export function receiptMail(to: string, d: ReceiptData): Omit<Mail, "kind"> & { 
 	};
 }
 
-export function copyMail(to: string, name: string, title: string, senderName: string, attachments: Mail["attachments"], verifyNote: string): Omit<Mail, "kind"> & { kind: "copy" } {
+export function copyMail(
+	to: string,
+	name: string,
+	title: string,
+	senderName: string,
+	attachments: Mail["attachments"],
+	verifyNote: string,
+	pdfLink?: { href: string; days: number },
+): Omit<Mail, "kind"> & { kind: "copy" } {
+	const what = pdfLink
+		? "Its certificate of completion and an evidence file are attached. The signed PDF is too large to attach: download it with the link below"
+		: "The signed PDF, its certificate of completion and an evidence file are attached.";
+	const later = pdfLink ? ` (it works for ${pdfLink.days} days; after that, open your signing link again to download it).` : "";
 	return {
 		kind: "copy",
 		to,
 		subject: `Signed: ${title}`,
-		text: `Hi ${name},\n\n"${title}" has been signed by everyone. The signed PDF, its certificate of completion and an evidence file are attached.\n\n${verifyNote}`,
+		text: `Hi ${name},\n\n"${title}" has been signed by everyone. ${what}${later}${pdfLink ? `\n\nSigned PDF: ${pdfLink.href}` : ""}\n\n${verifyNote}`,
 		html: layout(
-			`<p>Hi ${esc(name)},</p><p><b>${esc(title)}</b> has been signed by everyone. The signed PDF, its certificate of completion and an evidence file are attached.</p><p style="color:#6b7280;font-size:13px">${esc(verifyNote)}</p>`,
+			`<p>Hi ${esc(name)},</p><p><b>${esc(title)}</b> has been signed by everyone. ${esc(what)}${esc(later)}</p>${pdfLink ? button(pdfLink.href, "Download the signed PDF") : ""}<p style="color:#6b7280;font-size:13px">${esc(verifyNote)}</p>`,
 			`Sent for ${esc(senderName)} with docslink.`,
 		),
 		attachments,

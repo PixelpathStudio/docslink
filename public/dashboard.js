@@ -359,7 +359,7 @@ function sharePage() {
 async function alertsPage() {
 	const s = await api("/api/settings");
 	const st = s.emailStatus;
-	const via = s.email.provider === "cloudflare" ? "Cloudflare" : s.email.provider === "resend" ? "Resend" : "";
+	const via = s.email.provider === "cloudflare" ? "Cloudflare" : s.email.provider === "smtp" ? (s.smtp || "your mail account") : "";
 	const on = (v) => (s.alerts.on === v ? "checked" : "");
 	main.innerHTML = `<form class="card form" id="f">
 		<div class="state${st.ready ? " ok" : ""}"><i></i><span>${

@@ -69,7 +69,7 @@ for people changing the code.
 - Print, paste or save the owner token. That covers `docslink token` and
   `DOCSLINK_TOKEN`, in chat, commits or any file other than
   `~/.config/docslink/config.json`.
-- Ask for a Resend API key in chat. The user types it into the terminal
+- Ask for a mail password in chat. The user types it into the terminal
   prompt.
 - Delete links or view data without asking first.
 
@@ -245,11 +245,16 @@ Without a valid token every `/api/*` path answers 404.
 Alerts are checked every 10 minutes by a Cron Trigger. Each visit is emailed
 once. Two ways to send:
 
-| | Cloudflare Email Routing | Resend |
+| | Your mail account (SMTP) | Cloudflare Email Routing |
 | --- | --- | --- |
-| Cost | free | free tier |
-| Needs | links on your own domain (on Cloudflare) | a Resend account and API key |
-| Set up | `docslink email --provider cloudflare --from alerts@acme.com`, then in Cloudflare: domain → Email → Email Routing → Enable, and add each alert address under Destination addresses (one click to verify) | `docslink email --provider resend --from alerts@acme.com --key re_…` (verify the domain in Resend) |
+| Cost | free (what you already pay for mail) | free |
+| Needs | a mail login: Gmail or Google Workspace (with an [app password](https://myaccount.google.com/apppasswords)), Outlook, Zoho, Fastmail, SES… | links on your own domain (on Cloudflare); alerts only, to verified addresses |
+| Set up | `docslink email --smtp-host smtp.gmail.com --smtp-user you@acme.com` (it asks for the password, hidden) | `docslink email --provider cloudflare --from alerts@acme.com`, then in Cloudflare: domain → Email → Email Routing → Enable, and add each alert address under Destination addresses (one click to verify) |
+
+Emails go out from your own address, through your own mail server, on port
+587 (STARTTLS) or 465 (`--smtp-port 465`); Cloudflare blocks port 25. The
+login is kept as Worker secrets (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_PASSWORD`), never in a file or on the command line.
 
 ```bash
 docslink alerts --to "you@acme.com, cofounder@acme.com" --on finished
@@ -290,7 +295,8 @@ and everyone gets the signed PDF, a certificate of completion and an evidence
 file.
 
 ```bash
-docslink sign setup --name "Jane Doe" --email jane@acme.com --from "Acme <sign@acme.com>" --resend-key
+docslink email --smtp-host smtp.gmail.com --smtp-user jane@acme.com   # once; asks for the password
+docslink sign setup --name "Jane Doe" --email jane@acme.com --from "Jane Doe <jane@acme.com>"
 docslink sign send contract.pdf --to "Raj Patel <raj@beta.com>" --me --message "Signed copy back by Friday?"
 docslink sign status sr_…          # who has opened, read, signed
 docslink sign finish --all         # anything everyone has signed
@@ -359,11 +365,19 @@ Nothing is ever deleted on its own.
 signing inside the Free plan's CPU allowance. Most contracts are well under
 it; a scanned one may not be, so compress it first.
 
-**Cost.** Nothing on Cloudflare's Free plan. Signer emails go through
-[Resend](https://resend.com) from your own domain; its free tier (100 a day)
-covers about a dozen two-signer requests a day. docslink keeps 30 of each
-day's emails for signing codes, so invites never use up the codes signers
-need.
+**Cost.** Nothing on Cloudflare's Free plan. Signer emails go out through
+your own mail account (`docslink email`, above), from your own address; the
+From address must be that account or one of its aliases. docslink sends at
+most 450 a day (under Gmail's 500; raise it with `docslink sign setup
+--daily-email-budget` on Google Workspace, which allows 2,000) and keeps 50 of
+them for signing codes, so invites never use up the codes signers need.
+Copies attach the signed PDF, its certificate and the evidence file when they
+total 256 KB or less; a larger signed PDF comes as a 7-day download link
+(attaching it would use too much of the Free plan's CPU). Sending over SMTP
+costs more Worker CPU than a plain web request: a run that sends email
+measured 10-15 ms, a little over the Free plan's nominal 10 ms. Cloudflare
+didn't refuse any in testing, but on a busy install Workers Paid ($5 a month)
+removes the question.
 
 **Privacy.** For each signer the Worker records their name and email, each
 step with its time, IP address, browser and approximate location, and keeps

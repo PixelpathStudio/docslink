@@ -287,7 +287,7 @@ async function cloudflareZone(host) {
 			const ns = (await dns.resolveNs(name)).map((n) => n.toLowerCase());
 			if (ns.length) {
 				// Mail for the domain today: Cloudflare Email Routing would replace these
-				// MX records, so a domain that already gets email elsewhere should use Resend.
+				// MX records, so a domain that already gets email elsewhere should use SMTP.
 				const mx = (await dns.resolveMx(name).catch(() => [])).map((m) => m.exchange.toLowerCase());
 				const mailElsewhere = mx.length > 0 && !mx.every((m) => m.endsWith(".mx.cloudflare.net"));
 				const onCloudflare = ns.some((n) => n.endsWith(".ns.cloudflare.com"));
@@ -374,9 +374,9 @@ async function cmdDoctor(args) {
 			...(who.accounts.length ? [`Accounts    ${who.accounts.map((a) => `${a.name} (${a.id})`).join(", ")}`] : []),
 			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `docslink init`"}`,
 			...(report.alerts ? [`Alerts      ${report.alerts.to.length && report.alerts.on !== "off" ? `${report.alerts.on} → ${report.alerts.to.join(", ")}` : "none set"}; email ${report.alerts.emailReady ? "ready" : `not ready (${report.alerts.emailIssue})`}`] : []),
-			...(report.signing ? [`Signing     ${report.signing.ready ? "ready" : `not ready (${report.signing.issues.join(" ")})`}; Resend today ${report.signing.emailsToday.code + report.signing.emailsToday.other} of ${report.signing.budget} (${report.signing.emailsToday.code} codes, ${report.signing.codeReserve} kept for codes); lock ${report.signing.lock}`] : []),
+			...(report.signing ? [`Signing     ${report.signing.ready ? "ready" : `not ready (${report.signing.issues.join(" ")})`}; emails today ${report.signing.emailsToday.code + report.signing.emailsToday.other} of ${report.signing.budget} (${report.signing.emailsToday.code} codes, ${report.signing.codeReserve} kept for codes); lock ${report.signing.lock}`] : []),
 			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : report.domainCheck.apex ? `DNS is at ${report.domainCheck.dnsHost ?? report.domainCheck.ns[0]}, not Cloudflare: move its nameservers to Cloudflare, or use workers.dev for now` : "not found in DNS (not registered yet, or a typo?)"}`] : []),
-			...(report.domainCheck?.mailElsewhere ? [`Mail        ${report.domainCheck.apex} already receives email (${report.domainCheck.mx[0]}): send alerts with Resend, not Cloudflare Email Routing`] : []),
+			...(report.domainCheck?.mailElsewhere ? [`Mail        ${report.domainCheck.apex} already receives email (${report.domainCheck.mx[0]}): send alerts with SMTP (docslink email --smtp-host …), not Cloudflare Email Routing`] : []),
 		].join("\n"),
 	);
 }
@@ -754,7 +754,7 @@ async function cmdAlerts(args) {
 			`To          ${s.alerts.to.join(", ") || "(nobody yet: docslink alerts --to you@example.com)"}`,
 			`Common      ${s.alerts.includeCommon ? "included" : "personal links only"}`,
 			`Signing     ${Object.entries(s.alerts.signing || {}).filter(([, v]) => v).map(([k]) => k).join(", ") || "off"}  (--signing signed,ready,declined | off)`,
-			`Email       ${s.email.provider === "none" ? "not set up: docslink email --provider cloudflare|resend --from …" : `${s.email.provider}${s.email.from ? `, from ${s.email.from}` : ""}`}`,
+			`Email       ${s.email.provider === "none" ? "not set up: docslink email --smtp-host smtp.gmail.com --smtp-user you@gmail.com" : `${s.email.provider}${s.email.from ? `, from ${s.email.from}` : ""}`}`,
 			`Status      ${s.emailStatus.reason}`,
 		].join("\n"),
 	);
@@ -784,21 +784,49 @@ function askHidden(prompt) {
 	});
 }
 
-/** How alert emails are sent:
- *   docslink email --provider cloudflare --from alerts@acme.com   (Cloudflare Email Routing: free, domain on Cloudflare)
- *   docslink email --provider resend --from alerts@acme.com [--key re_…]   (key also read from RESEND_API_KEY or stdin) */
+/** How emails are sent (alerts, and signing's emails to signers):
+ *   docslink email --smtp-host smtp.gmail.com --smtp-user you@gmail.com [--smtp-port 587] [--from "You <you@gmail.com>"]
+ *       your own mail account over SMTP; the password is asked for (hidden), or read from
+ *       SMTP_PASSWORD or stdin, never taken as an argument
+ *   docslink email --provider cloudflare --from alerts@acme.com   (Cloudflare Email Routing: free, domain on Cloudflare; alerts only)
+ *   docslink email --provider none */
 async function cmdEmail(args) {
-	const provider = String(args.provider || "");
-	if (!["cloudflare", "resend", "none"].includes(provider)) fail("Usage: docslink email --provider cloudflare|resend|none --from alerts@yourdomain.com");
+	const provider = String(args.provider || (args["smtp-host"] ? "smtp" : ""));
+	if (!["smtp", "cloudflare", "none"].includes(provider))
+		fail("Usage: docslink email --smtp-host smtp.gmail.com --smtp-user you@gmail.com [--smtp-port 587] [--from \"You <you@gmail.com>\"]\n   or: docslink email --provider cloudflare|none --from alerts@yourdomain.com");
+	if (args["smtp-password"] !== undefined || args.password !== undefined)
+		fail("Don't pass the password as an argument (it would stay in your shell history). Leave it out to be asked, or set SMTP_PASSWORD.");
 	const t = target(args);
 	const cfg = loadConfig();
-	const from = args.from ? String(args.from) : undefined;
-	if (provider !== "none" && !from) fail("Add --from with the sender address, e.g. --from alerts@yourdomain.com (or \"Acme docs <alerts@yourdomain.com>\").");
+	let from = args.from ? String(args.from) : undefined;
+	if (provider === "smtp") {
+		const host = String(args["smtp-host"] || "");
+		const user = String(args["smtp-user"] || "");
+		const port = String(args["smtp-port"] || 587);
+		if (!host || !user) fail("Add --smtp-host and --smtp-user, e.g. --smtp-host smtp.gmail.com --smtp-user you@gmail.com");
+		if (!/^[a-z0-9.-]+$/i.test(host)) fail(`Not a mail server name: ${host}`);
+		if (port === "25") fail("Cloudflare blocks port 25. Use 587 (STARTTLS) or 465 (TLS).");
+		if (!/^\d{2,5}$/.test(port)) fail(`Not a port: ${port}`);
+		if (!from) from = user.includes("@") ? user : undefined;
+		if (!from) fail("Add --from with the sender address (the account's own address or one of its aliases).");
+		let password = process.env.SMTP_PASSWORD || "";
+		if (!password && !process.stdin.isTTY) password = readFileSync(0, "utf8").trim();
+		if (!password && process.stdin.isTTY)
+			password = await askHidden(`Password for ${user} on ${host} (for Gmail, an app password; it won't be shown): `);
+		if (!password) fail("No password given.");
+		if (!cfg.databaseId) fail("Saving the mail login needs this machine's `docslink init`. Or add SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASSWORD as Worker secrets in the Cloudflare dashboard.");
+		step(`Saving the mail login as Worker secrets (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD)`);
+		await wrangler(["secret", "bulk", "-c", writeWranglerConfig(cfg)], {
+			input: JSON.stringify({ SMTP_HOST: host, SMTP_PORT: port, SMTP_USER: user, SMTP_PASSWORD: password }),
+			quiet: true,
+		});
+	}
+	if (provider === "cloudflare" && !from) fail("Add --from with the sender address, e.g. --from alerts@yourdomain.com (or \"Acme docs <alerts@yourdomain.com>\").");
 	if (provider === "cloudflare" && !args.force) {
 		const zone = await cloudflareZone(((from || "").match(/@([^>\s]+)/)?.[1] || "").toLowerCase());
 		if (zone.mailElsewhere)
 			fail(
-				`${zone.apex} already receives email (${zone.mx[0]}). Turning on Cloudflare Email Routing would replace those mail records and stop that mail. Use Resend instead: docslink email --provider resend --from ${from}  (or add --force if you're sure).`,
+				`${zone.apex} already receives email (${zone.mx[0]}). Turning on Cloudflare Email Routing would replace those mail records and stop that mail. Use your mail account instead: docslink email --smtp-host … --smtp-user …  (or add --force if you're sure).`,
 			);
 	}
 	if (provider === "cloudflare" || (cfg.emailProvider === "cloudflare" && provider !== "cloudflare")) {
@@ -807,16 +835,6 @@ async function cmdEmail(args) {
 		saveConfig(cfg);
 		step(provider === "cloudflare" ? "Adding Cloudflare email sending to the Worker" : "Removing Cloudflare email sending");
 		await wrangler(["deploy", "-c", writeWranglerConfig(cfg)], { quiet: !!args.json });
-	}
-	if (provider === "resend") {
-		let key = args.key ? String(args.key) : process.env.RESEND_API_KEY || "";
-		if (!key && !process.stdin.isTTY) key = readFileSync(0, "utf8").trim();
-		if (!key && process.stdin.isTTY) key = await askHidden("Paste your Resend API key (it won't be shown): ");
-		if (key) {
-			if (!cfg.databaseId) fail("Setting the Resend key needs this machine's `docslink init`. Or add RESEND_API_KEY as a Worker secret in the Cloudflare dashboard.");
-			step("Saving the Resend key as a Worker secret (RESEND_API_KEY)");
-			await wrangler(["secret", "put", "RESEND_API_KEY", "-c", writeWranglerConfig(cfg)], { input: key, quiet: true });
-		}
 	}
 	const s = await call(t, "PUT", "/api/settings", JSON.stringify({ publicUrl: t.url, email: { provider, ...(from !== undefined ? { from } : {}) } }), { "Content-Type": "application/json" });
 	const sender = (from || "").match(/<([^>]+)>/)?.[1] || from || "";
@@ -831,8 +849,8 @@ async function cmdEmail(args) {
 						"  2. Each alert address added under Email Routing → Destination addresses; Cloudflare emails it a link to click.",
 						"Then: docslink alerts --to you@yourdomain.com && docslink alerts test",
 					]
-				: provider === "resend"
-					? ["", "In Resend, verify the sending domain (resend.com/domains), or use onboarding@resend.dev to send only to your own Resend email.", "Then: docslink alerts --to you@yourdomain.com && docslink alerts test"]
+				: provider === "smtp"
+					? ["", "Signing emails use this account too. Check it: docslink alerts --to you@yourdomain.com && docslink alerts test"]
 					: []),
 		].join("\n"),
 	);
@@ -886,6 +904,8 @@ async function cmdDev(args) {
 		console.log(`(signing off locally: ${e.message})`);
 	}
 	if (!args["send-email"]) signVars.push("--var", "DOCSLINK_EMAIL_LOG:1");
+	// A local or test mail server, from the environment (e.g. SMTP_HOST=127.0.0.1 SMTP_SECURE=off).
+	for (const k of ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_SECURE"]) if (process.env[k]) signVars.push("--var", `${k}:${process.env[k]}`);
 	console.log(`Local docslink on http://localhost:${port}  (DOCSLINK_URL=http://localhost:${port} DOCSLINK_TOKEN=${token})`);
 	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCSLINK_TOKEN:${token}`, ...signVars, "--test-scheduled"]);
 }
@@ -959,8 +979,10 @@ Views
   docslink dashboard              open the dashboard (links, visits, share, alerts) in your browser
 
 Email alerts
-  docslink email --provider cloudflare|resend --from alerts@yourdomain.com [--key re_…]
-               how alert emails are sent (Cloudflare Email Routing: free, domain on Cloudflare; or Resend)
+  docslink email --smtp-host smtp.gmail.com --smtp-user you@gmail.com [--smtp-port 587] [--from "You <you@gmail.com>"]
+               send emails through your own mail account (asks for the password; for Gmail, an app password)
+  docslink email --provider cloudflare --from alerts@yourdomain.com
+               or alerts through Cloudflare Email Routing (free; domain on Cloudflare; verified recipients only)
   docslink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--no-common] [--signing signed,ready,declined|off]
                who gets an email when a link is read (checked every 10 min)
   docslink alerts test [--to x]   send a test email;  docslink alerts run: check now

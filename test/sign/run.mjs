@@ -24,10 +24,10 @@ try {
 		outfile,
 		packages: "external",
 		logLevel: "error",
-		// The Worker's cloudflare:email import, stubbed for Node.
+		// The Worker's cloudflare:email and cloudflare:sockets imports, stubbed for Node.
 		plugins: [{ name: "cf-stub", setup(b) {
 			b.onResolve({ filter: /^cloudflare:/ }, (a) => ({ path: a.path, namespace: "cf-stub" }));
-			b.onLoad({ filter: /.*/, namespace: "cf-stub" }, () => ({ contents: "export class EmailMessage { constructor(f, t, r) { Object.assign(this, { from: f, to: t, raw: r }); } }", loader: "js" }));
+			b.onLoad({ filter: /.*/, namespace: "cf-stub" }, () => ({ contents: "export class EmailMessage { constructor(f, t, r) { Object.assign(this, { from: f, to: t, raw: r }); } } export function connect() { throw new Error('no sockets in Node tests'); }", loader: "js" }));
 		} }],
 		banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
 	});

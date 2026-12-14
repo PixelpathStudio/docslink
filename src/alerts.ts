@@ -5,18 +5,19 @@
 // and a check with no new events costs one indexed single-row read.
 //
 // Two ways to send:
+//   smtp        Your own mail account over SMTP (secrets SMTP_HOST, SMTP_PORT,
+//               SMTP_USER, SMTP_PASSWORD; see src/mail.ts). Works on workers.dev.
 //   cloudflare  Cloudflare Email Routing (send_email binding EMAIL). Free; the
 //               domain must be on Cloudflare with Email Routing on, and each
 //               recipient must be a verified destination address.
-//   resend      Resend's API (secret RESEND_API_KEY). Works on workers.dev too.
 
 import { EmailMessage } from "cloudflare:email";
+import { type SmtpEnv, SmtpConnection, addressOf, buildMime, smtpMissing } from "./mail";
 
-export interface AlertEnv {
+export interface AlertEnv extends SmtpEnv {
 	DOCS: R2Bucket;
 	DB: D1Database;
 	EMAIL?: SendEmail;
-	RESEND_API_KEY?: string;
 	SITE_NAME?: string;
 }
 
@@ -35,7 +36,7 @@ export interface Settings {
 		signing: { signed: boolean; ready: boolean; declined: boolean };
 	};
 	email: {
-		provider: "cloudflare" | "resend" | "none";
+		provider: "smtp" | "cloudflare" | "none";
 		/** Sender, e.g. "docslink <alerts@acme.com>". */
 		from: string;
 	};
@@ -56,7 +57,7 @@ export async function readSettings(env: AlertEnv): Promise<Settings> {
 		return {
 			publicUrl: s.publicUrl,
 			alerts: { ...DEFAULT_SETTINGS.alerts, ...(s.alerts ?? {}), signing: { ...DEFAULT_SETTINGS.alerts.signing, ...(s.alerts?.signing ?? {}) } },
-			email: { ...DEFAULT_SETTINGS.email, ...(s.email ?? {}) },
+			email: { ...DEFAULT_SETTINGS.email, ...(s.email ?? {}), ...((s.email?.provider as string) === "resend" ? { provider: "smtp" as const } : {}) },
 		};
 	} catch {
 		return structuredClone(DEFAULT_SETTINGS);
@@ -107,7 +108,7 @@ export async function writeSettings(
 	}
 	if (i.email) {
 		if (i.email.provider !== undefined) {
-			if (!["cloudflare", "resend", "none"].includes(String(i.email.provider))) return "email.provider is cloudflare, resend or none";
+			if (!["smtp", "cloudflare", "none"].includes(String(i.email.provider))) return "email.provider is smtp, cloudflare or none";
 			next.email.provider = i.email.provider as Settings["email"]["provider"];
 		}
 		if (i.email.from !== undefined) {
@@ -132,72 +133,14 @@ export function emailStatus(env: AlertEnv, s: Settings): { ready: boolean; reaso
 			ready: false,
 			reason: "The Worker has no email binding. Run `docslink email --provider cloudflare --from …` to add it and redeploy.",
 		};
-	if (s.email.provider === "resend" && !env.RESEND_API_KEY)
-		return { ready: false, reason: "RESEND_API_KEY isn't set. Run `docslink email --provider resend --from …` to add it." };
+	if (s.email.provider === "smtp") {
+		const missing = smtpMissing(env);
+		if (missing) return { ready: false, reason: missing };
+	}
 	return { ready: true, reason: "Ready." };
 }
 
 // ── sending ──────────────────────────────────────────────────────────────────
-
-function b64(s: string): string {
-	const bytes = new TextEncoder().encode(s);
-	let bin = "";
-	for (const b of bytes) bin += String.fromCharCode(b);
-	return btoa(bin).replace(/.{76}/g, "$&\r\n");
-}
-
-/** RFC 2047 encoded words, each within the 75-character limit. */
-function encodeHeader(s: string): string {
-	if (/^[\x20-\x7e]*$/.test(s)) return s;
-	const words: string[] = [];
-	let chunk = "";
-	for (const ch of s) {
-		// 45 UTF-8 bytes encode to 60 base64 characters: one word stays under 75.
-		if (new TextEncoder().encode(chunk + ch).length > 45) {
-			words.push(chunk);
-			chunk = "";
-		}
-		chunk += ch;
-	}
-	if (chunk) words.push(chunk);
-	return words.map((w) => `=?UTF-8?B?${b64(w).replace(/\r\n/g, "")}?=`).join("\r\n ");
-}
-
-/** "Acme, Inc <a@b.com>" or "Jörg <a@b.com>" as a valid From header. */
-function encodeAddress(from: string): string {
-	const m = from.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
-	if (!m || !m[1]) return from.trim();
-	const name = m[1].trim();
-	if (/^[\x20-\x7e]*$/.test(name)) return `"${name.replace(/["\\]/g, "")}" <${m[2]}>`;
-	return `${encodeHeader(name)} <${m[2]}>`;
-}
-
-function rawMessage(from: string, to: string, subject: string, text: string, html: string): string {
-	const boundary = `b-${crypto.randomUUID()}`;
-	const domain = (from.match(/@([^>\s]+)/)?.[1] ?? "docslink.local").trim();
-	return [
-		`From: ${encodeAddress(from)}`,
-		`To: ${to}`,
-		`Subject: ${encodeHeader(subject)}`,
-		`Date: ${new Date().toUTCString()}`,
-		`Message-ID: <${crypto.randomUUID()}@${domain}>`,
-		"MIME-Version: 1.0",
-		`Content-Type: multipart/alternative; boundary="${boundary}"`,
-		"",
-		`--${boundary}`,
-		"Content-Type: text/plain; charset=UTF-8",
-		"Content-Transfer-Encoding: base64",
-		"",
-		b64(text),
-		`--${boundary}`,
-		"Content-Type: text/html; charset=UTF-8",
-		"Content-Transfer-Encoding: base64",
-		"",
-		b64(html),
-		`--${boundary}--`,
-		"",
-	].join("\r\n");
-}
 
 export async function sendEmail(
 	env: AlertEnv,
@@ -209,25 +152,23 @@ export async function sendEmail(
 ): Promise<string[]> {
 	const status = emailStatus(env, s);
 	if (!status.ready) throw new Error(status.reason);
-	const fromAddr = s.email.from.match(/<([^>]+)>\s*$/)?.[1] ?? s.email.from;
+	const fromAddr = addressOf(s.email.from);
 	// One message per recipient, so one bad address (e.g. not yet verified in
 	// Email Routing) doesn't stop the others. Throws only if none went out.
 	const failures: string[] = [];
-	for (const rcpt of to) {
-		try {
-			if (s.email.provider === "cloudflare")
-				await env.EMAIL!.send(new EmailMessage(fromAddr, rcpt, rawMessage(s.email.from, rcpt, subject, text, html)));
-			else {
-				const res = await fetch("https://api.resend.com/emails", {
-					method: "POST",
-					headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-					body: JSON.stringify({ from: s.email.from, to: [rcpt], subject, text, html }),
-				});
-				if (!res.ok) throw new Error(`Resend said ${res.status}: ${(await res.text()).slice(0, 300)}`);
+	const smtp = new SmtpConnection(env);
+	try {
+		for (const rcpt of to) {
+			try {
+				const m = { from: s.email.from, to: rcpt, subject, text, html };
+				if (s.email.provider === "cloudflare") await env.EMAIL!.send(new EmailMessage(fromAddr, rcpt, buildMime(m)));
+				else await smtp.send(m);
+			} catch (err) {
+				failures.push(`${rcpt}: ${String((err as Error).message ?? err)}`);
 			}
-		} catch (err) {
-			failures.push(`${rcpt}: ${String((err as Error).message ?? err)}`);
 		}
+	} finally {
+		await smtp.close();
 	}
 	if (failures.length === to.length) throw new Error(failures.join("; "));
 	return failures;

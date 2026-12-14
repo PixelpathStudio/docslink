@@ -24,6 +24,7 @@
 // D1 is read only by /api/*, never by the viewer, so visitors cost one write per
 // batch of events and no reads.
 
+import { smtpSummary } from "./mail";
 import {
 	type AlertVisit,
 	emailStatus,
@@ -40,7 +41,11 @@ export interface Env {
 	ASSETS: Fetcher;
 	/** Cloudflare Email Routing (optional; added by `docslink email --provider cloudflare`). */
 	EMAIL?: SendEmail;
-	RESEND_API_KEY?: string;
+	SMTP_HOST?: string;
+	SMTP_PORT?: string;
+	SMTP_USER?: string;
+	SMTP_PASSWORD?: string;
+	SMTP_SECURE?: string;
 	ALLOWED_ORIGINS?: string;
 	SITE_NAME?: string;
 	DOCSLINK_TOKEN?: string;
@@ -908,7 +913,7 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 
 	if (path === "/api/settings" && method === "GET") {
 		const settings = await readSettings(env);
-		return json({ ...settings, emailStatus: emailStatus(env, settings), cloudflareEmailBinding: !!env.EMAIL, resendKey: !!env.RESEND_API_KEY });
+		return json({ ...settings, emailStatus: emailStatus(env, settings), cloudflareEmailBinding: !!env.EMAIL, smtp: smtpSummary(env) });
 	}
 	if (path === "/api/settings" && method === "PUT") {
 		let body: Record<string, unknown>;
@@ -920,7 +925,7 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 		if (!body.publicUrl) body.publicUrl = url.origin;
 		const saved = await writeSettings(env, body);
 		if (typeof saved === "string") return json({ error: saved }, 400);
-		return json({ ...saved, emailStatus: emailStatus(env, saved), cloudflareEmailBinding: !!env.EMAIL, resendKey: !!env.RESEND_API_KEY });
+		return json({ ...saved, emailStatus: emailStatus(env, saved), cloudflareEmailBinding: !!env.EMAIL, smtp: smtpSummary(env) });
 	}
 	if (path === "/api/alerts/test" && method === "POST") {
 		const settings = await readSettings(env);

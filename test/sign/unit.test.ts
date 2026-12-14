@@ -13,6 +13,7 @@ import { parseTimestampResponse, timestampRequest } from "../../src/sign/tsa";
 import { certificatePdf } from "../../src/sign/certificate";
 import { consentText, CONSENT_VERSION } from "../../src/sign/consent";
 import { DEFAULT_SIGN_SETTINGS, fitsBudget, inviteMail } from "../../src/sign/email";
+import { buildMime, bytesToB64 } from "../../src/mail";
 import { excludedMatches } from "../../src/sign/exclusions";
 import { SIGN_SCHEMA } from "../../src/sign/schema";
 import { canonical, eventHash, genesis, verifyChain } from "../../src/sign/store";
@@ -46,7 +47,7 @@ async function main() {
 	ok(!verifyAuditChain(id, rows.slice(0, 3), prev).ok, "a dropped last event is caught by the head");
 
 	// email budget: codes keep their reserve
-	const s = { ...DEFAULT_SIGN_SETTINGS, resendDailyBudget: 95, codeReserve: 30 };
+	const s = { ...DEFAULT_SIGN_SETTINGS, dailyEmailBudget: 95, codeReserve: 30 };
 	ok(fitsBudget(s, { code: 0, other: 64 }, "other") && !fitsBudget(s, { code: 0, other: 65 }, "other"), "invites stop at 65 of 95");
 	ok(fitsBudget(s, { code: 29, other: 65 }, "code") && !fitsBudget(s, { code: 30, other: 65 }, "code"), "codes may use the rest up to 95");
 	const m = inviteMail("a@x.com", { senderName: "Jo <script>", senderEmail: "jo@x.com", title: "NDA & co", link: "https://d/s/t", expiresAt: "2026-12-31T00:00:00Z", signerName: "A" });
@@ -164,6 +165,28 @@ async function main() {
 	ok(ipv6Prefix64("2001:0db8:0000:0000:ffff::2") === ipv6Prefix64("2001:db8::9"), "IPv6 /64: two addresses in one /64 share a key");
 	ok(ipv6Prefix64("2001:db8:1:2:3:4:5:6") === "2001:db8:1:2::/64" && ipv6Prefix64("::1") === "0:0:0:0::/64", "IPv6 /64: full and loopback forms");
 	ok(ipv6Prefix64("2001:db8:1::1") !== ipv6Prefix64("2001:db8:2::1"), "IPv6 /64: different /64s differ");
+
+	// Email (SMTP): the message as sent.
+	const bin = new Uint8Array(200_003).map((_, i) => (i * 7919) % 256);
+	ok(bytesToB64(bin) === Buffer.from(bin).toString("base64"), "base64 of 200 kB matches Node's");
+	const mime = buildMime({ from: "Jörg via docslink <sign@acme.com>", to: "raj@x.com", replyTo: "jane@acme.com", subject: "Sign: Größe – Q4", text: "Hi Raj\n.\nbye", html: "<p>Hi</p>", attachments: [{ filename: "Q4 (signed).pdf", contentType: "application/pdf", data: bin }, { filename: "évidence.json", contentType: "application/json", data: new TextEncoder().encode("{}") }] });
+	const mlines = mime.split("\r\n");
+	ok(mlines.every((l) => l.length <= 998) && mlines.filter((l) => /^[A-Za-z0-9+/=]+$/.test(l)).every((l) => l.length <= 76) && !mlines.some((l) => l.startsWith(".")), "MIME: base64 lines ≤ 76, every line ≤ 998, none starts with a dot");
+	ok(!/[^\r]\n/.test(mime) && /\r\n$/.test(mime), "MIME: CRLF line ends only");
+	const mixed = mime.match(/boundary="(mix-[^"]+)"/)![1];
+	const parts = mime.split(`--${mixed}`);
+	ok(parts.length === 5 && parts[4].startsWith("--"), "MIME: body plus two attachments");
+	const pdfPart = parts[2];
+	ok(/ filename="Q4 \(signed\)\.pdf"/.test(pdfPart) && /Content-Type: application\/pdf/.test(pdfPart), "MIME: attachment named and typed");
+	const pdfBack = Buffer.from(pdfPart.split("\r\n\r\n")[1].replace(/\r\n/g, ""), "base64");
+	ok(pdfBack.equals(Buffer.from(bin)), "MIME: attachment bytes come back exactly");
+	ok(/filename="=\?UTF-8\?B\?/.test(parts[3]), "MIME: non-ASCII file name encoded");
+	ok(/^Subject: =\?UTF-8\?B\?/m.test(mime) && /^Reply-To: jane@acme\.com$/m.test(mime), "MIME: encoded subject, reply-to");
+	const textB = mime.split("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")[1].split("\r\n--")[0];
+	ok(Buffer.from(textB.replace(/\r\n/g, ""), "base64").toString() === "Hi Raj\n.\nbye", "MIME: a text line that is only a dot survives (base64)");
+	const plain = buildMime({ from: "a@b.co", to: "c@d.co", subject: "x", text: "t", html: "h" });
+	ok(/multipart\/alternative/.test(plain) && !/multipart\/mixed/.test(plain), "MIME: no attachments → no mixed part");
+	ok(!/\r\n(To|Subject): [^\r]*\n/.test(buildMime({ from: "a@b.co", to: "c@d.co\r\nBcc: x@y.z", subject: "s\r\nBcc: x@y.z", text: "", html: "" })) && !/^Bcc:/m.test(buildMime({ from: "a@b.co", to: "c@d.co\r\nBcc: x@y.z", subject: "s\r\nBcc: x@y.z", text: "", html: "" })), "MIME: no header injection through To or Subject");
 
 	if (failed) {
 		console.log(`${failed} unit test(s) failed`);

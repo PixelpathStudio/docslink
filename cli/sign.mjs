@@ -322,6 +322,8 @@ export async function cmdSign(args, h) {
 		if (args.from) settings.from = String(args.from);
 		if (args["reply-to"]) settings.replyTo = String(args["reply-to"]);
 		if (args["retention-years"]) settings.retentionYears = Number(args["retention-years"]);
+		// Emails a day, at most: keep it under your mail provider's limit (Gmail 500, Workspace 2,000).
+		if (args["daily-email-budget"]) settings.dailyEmailBudget = Number(args["daily-email-budget"]);
 		// A timestamp server (RFC 3161) for PAdES B-T; only a hash is sent to it.
 		if (args.tsa !== undefined) settings.tsaUrl = args.tsa === false ? "off" : String(args.tsa);
 		settings.publicUrl = t.url;
@@ -339,13 +341,6 @@ export async function cmdSign(args, h) {
 			// Keep the certificate (never the key) next to the config, for reference.
 			writeFileSync(join(h.CONFIG_DIR, "signing-cert.pem"), made.certPem);
 			if (!args.json) console.log(`  certificate ${made.fingerprint}`);
-		}
-		let key = args["resend-key"] ? String(args["resend-key"]) : "";
-		if (args["resend-key"] === true && process.stdin.isTTY) key = await askHidden("Paste your Resend API key (it won't be shown): ");
-		if (key) {
-			if (!cfg.databaseId) fail("Saving the Resend key needs this machine's `docslink init`.");
-			step("Saving the Resend key as a Worker secret (RESEND_API_KEY)");
-			await wrangler(["secret", "put", "RESEND_API_KEY", "-c", writeWranglerConfig(cfg)], { input: key, quiet: true });
 		}
 		// The bucket lock on sealed/ (finished documents): on unless --no-lock.
 		if (!local && args.lock !== false && cfg.bucket && status.lock !== "on") {
@@ -584,9 +579,10 @@ export async function finishOne(t, id, h) {
 
 export const SIGN_HELP = `docslink sign: e-signatures on your own Worker (preview)
 
-  docslink sign setup --name "Jane Doe" --email jane@acme.com --from "Acme <sign@acme.com>" [--resend-key] [--no-lock] [--retention-years 7] [--rotate] [--tsa <url> | --no-tsa]
+  docslink sign setup --name "Jane Doe" --email jane@acme.com --from "Acme <sign@acme.com>" [--no-lock] [--retention-years 7] [--daily-email-budget 450] [--rotate] [--tsa <url> | --no-tsa]
+               the signing certificate and who sends. Emails go through your mail account: set it up
+               once with \`docslink email --smtp-host … --smtp-user …\` (From must be that account or an alias)
   docslink sign cert --p12 <file.p12> [--password-env VAR]   use your own certificate (from a CA) instead of the self-signed one
-               the signing certificate, who sends, and the Resend key (signers' emails)
   docslink sign status            is signing ready; today's email use
   docslink sign send <file.pdf> --to "Raj <raj@x.com>; ana@y.com" [--me] [--title "…"] [--message "…"] [--parallel] [--expires 30] [--no-remind] [--yes-excluded]
                {{signature:1}} tags in the PDF place fields; without tags a signature page is added

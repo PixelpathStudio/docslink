@@ -206,13 +206,11 @@ async function main() {
 	const at = (t: string) => types.indexOf(t);
 	ok(chain.check.ok && at("document.signed") === at("document.prepared") + 1 && at("copies.queued") === at("document.completed") + 1, "events written two at a time keep the chain whole and in order");
 
-	// Copies to everyone, with links Resend can fetch.
+	// Copies to everyone, the files attached from the bucket.
 	await runCron();
 	const copies = (await outbox()).filter((m) => m.kind === "copy");
-	ok(copies.length === 2 && copies.every((c) => c.attachments.length === 3), "copies to both signers, three attachments each");
-	const att = copies[0].attachments[0].path as string;
-	ok((await fetch(att)).status === 200, "copy link serves the signed PDF");
-	ok((await fetch(att.replace(/[0-9a-f]{4}$/, "0000"))).status === 404, "a forged copy link → 404");
+	ok(copies.length === 2 && copies.every((c) => c.files.length === 3 && c.rawSize > 0), "copies to both signers, three files attached to each");
+	ok(copies[0].files[0].sha256 === createHash("sha256").update(readFileSync(finalPath)).digest("hex"), "the attached PDF is the signed file");
 
 	// The signer can download the final copy later, after a code.
 	await advance(2 * 60_000);
@@ -301,6 +299,8 @@ async function main() {
 	// Two finishes at once (two dashboard tabs): one completes, the files agree.
 	const orR = new Uint8Array(await (await api("GET", `/api/sign/requests/${rr.id}/original`, undefined, true)).arrayBuffer());
 	const builtR: Uint8Array = await buildFinal(inR, orR);
+	// A signed PDF over attachMaxBytes comes as a link (Free plan CPU), not attached.
+	must((await api("PUT", "/api/sign/settings", { attachMaxBytes: 1000 })).status === 200, "attach limit lowered for the test");
 	const preps = await Promise.all([1, 2].map(() => api("POST", `/api/sign/requests/${rr.id}/prepared`, builtR)));
 	ok(preps.every((x) => x.status === 200), "two prepared uploads both accepted (each its own file)");
 	const comps = await Promise.all([1, 2].map(() => api("POST", `/api/sign/requests/${rr.id}/complete`)));
@@ -311,7 +311,14 @@ async function main() {
 	const chainR = (await api("GET", `/api/sign/requests/${rr.id}/audit`)).data;
 	ok(chainR.check.ok && chainR.rows.filter((e: any) => e.type === "document.completed").length === 1 && chainR.rows.filter((e: any) => e.type === "signer.signed").length === 1, "one signed and one completed event; the chain is whole");
 	await runCron();
-	ok((await outbox()).filter((m) => m.to === "rae@example.com" && m.kind === "copy").length === 1, "one copy, not two");
+	const copyR = (await outbox()).filter((m) => m.to === "rae@example.com" && m.kind === "copy");
+	ok(copyR.length === 1, "one copy, not two");
+	ok(copyR[0].files.map((f: any) => f.filename).join() === "certificate.pdf,evidence.json", "large signed PDF: certificate and evidence attached, the PDF not");
+	const linkR = copyR[0].text.match(/Signed PDF: (\S+)/)?.[1] as string;
+	const gotR = linkR ? await fetch(linkR) : null;
+	ok(gotR?.status === 200 && Buffer.from(await gotR.arrayBuffer()).equals(readFileSync(dlR.saved[0])), "…its link in the email serves the signed PDF");
+	ok((await fetch(linkR.replace(/[0-9a-f]{4}$/, "0000"))).status === 404, "a forged copy link → 404");
+	must((await api("PUT", "/api/sign/settings", { attachMaxBytes: 256 * 1024 })).status === 200, "attach limit back to default");
 	// Uploads are write-once.
 	const upId = "race" + "0".repeat(20);
 	ok((await api("PUT", `/api/sign/uploads/${upId}`, orR)).status === 201, "upload stored");
@@ -510,7 +517,7 @@ async function main() {
 	await runCron();
 	ok((await outbox()).some((m) => m.to === "alerts@example.com" && /Declined: Twelfth/.test(m.subject)), "alerts: someone declined");
 	const st = cli("sign", "status");
-	ok(st.email.sentToday.code + st.email.sentToday.other >= 0 && st.email.budget === 95, "status shows today's email use against the budget");
+	ok(st.email.sentToday.code + st.email.sentToday.other >= 0 && st.email.budget === 450 && st.email.codeReserve === 50, "status shows today's email use against the budget");
 
 	const fDry = cli("sign", "forget", "ned@example.com");
 	ok(fDry.dryRun && fDry.deleted.length === 1 && fDry.deleted[0].id === r12.id, "forget: dry run lists the declined request");

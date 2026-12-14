@@ -2,14 +2,14 @@
 // log (docs/SIGNING_PLAN.md §3).
 
 import { toHex } from "./cms";
+import type { SmtpEnv } from "../mail";
 import { SIGN_SCHEMA } from "./schema";
 
-export interface SignEnv {
+export interface SignEnv extends SmtpEnv {
 	DOCS: R2Bucket;
 	DB: D1Database;
 	ASSETS: Fetcher;
 	EMAIL?: SendEmail;
-	RESEND_API_KEY?: string;
 	SITE_NAME?: string;
 	DOCSLINK_TOKEN?: string;
 	/** The integrity-signature key (PKCS#8, base64). Set by `docslink sign setup`. */

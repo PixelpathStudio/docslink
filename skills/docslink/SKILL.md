@@ -103,16 +103,16 @@ own domain can come later.
 > 3. **Pick your free address**: open **Workers & Pages**. If it asks you to
 >    choose a subdomain, pick one (e.g. `acme`). Your links will look like
 >    `docslink.acme.workers.dev`.
-> 4. *(Only if they want email alerts.)* **Make a Resend account** at
->    resend.com (free), using the email address the alerts should go to, and
->    create an API key there. Keep the key: you'll paste it into your terminal
->    after setup, never into this chat. On the free workers.dev address, alerts
->    are sent through Resend.
+> 4. *(Only if they want email alerts or signing.)* **Have your mail login
+>    ready**: the address emails should come from and its password. For Gmail
+>    or Google Workspace that's an **app password** (myaccount.google.com/
+>    apppasswords; needs 2-step verification on). You'll type it into your
+>    terminal after setup, never into this chat.
 >
 > When you're back, I'll run the setup. A Cloudflare page will open asking to
 > let docslink use your account: click **Allow**.
 
-If they'd rather not set up Resend now, offer *alerts later* and leave step 4
+If they'd rather not set up email now, offer *alerts later* and leave step 4
 out. Then run `docslink init --no-domain [--site-name "…"]`. If it still stops, the
 error names which step is missing (see "If it stops" below); ask for only that.
 
@@ -284,13 +284,26 @@ is. For videos, "pages" are tenths: `7/10` = watched into 70%.
 The Worker checks every 10 minutes and emails each new visit to the addresses
 in its settings. Two ways to send; pick for the user, don't ask:
 
-- **Cloudflare Email Routing** when the links are on their own domain (the
-  domain is then on Cloudflare) **and** that domain doesn't already receive
-  email elsewhere (`doctor --domain … --json` → `domainCheck.mailElsewhere`
-  is false). Switching on Email Routing replaces the domain's mail (MX)
-  records, so on a domain that uses Google Workspace, Outlook, Zoho etc. it
-  would stop their email: use Resend there, and say why in one line.
-  `docslink email --provider cloudflare` refuses such a domain by itself.
+- **Their own mail account (SMTP)**: the default, and the only way for
+  signing (it emails people outside their domain). Works on the free
+  workers.dev address and on any domain, and mail comes from their own
+  address. They need the mail server, the login and its password:
+  Gmail/Google Workspace `smtp.gmail.com` with an app password
+  (myaccount.google.com/apppasswords), Outlook `smtp.office365.com`, Zoho
+  `smtp.zoho.com`, Fastmail `smtp.fastmail.com`. The password must never pass
+  through the chat (not as a message, not inside a `!` command, never as an
+  argument). Ask the user to open their own terminal and run
+  `docslink email --smtp-host smtp.gmail.com --smtp-user you@their-domain`
+  (add `--smtp-port 465` for TLS from the start; port 25 is blocked); it asks
+  for the password without showing it. (On a Mac, alternatively: copy the
+  password, then `! pbpaste | docslink email --smtp-host … --smtp-user …`.)
+  From is the login's address unless they pass `--from` with an alias of it.
+- **Cloudflare Email Routing**, for alerts only, when they'd rather not use a
+  mail password: the links must be on their own domain (on Cloudflare), that
+  domain must not already receive email elsewhere (`doctor --domain … --json`
+  → `domainCheck.mailElsewhere` is false; switching on Email Routing replaces
+  the domain's MX records, and `docslink email --provider cloudflare` refuses
+  such a domain by itself), and every alert address must be verified.
   1. `docslink email --provider cloudflare --from "<Site name> <alerts@their-domain>" --json`
      (redeploys the Worker with email sending).
   2. The user does two clicks in Cloudflare, once. Tell them exactly:
@@ -298,16 +311,6 @@ in its settings. Two ways to send; pick for the user, don't ask:
      (it adds the DNS records), then under **Destination addresses** add
      <each alert address>; Cloudflare emails each one a link to click."
      Wait until they say done.
-- **Resend** when they use the free workers.dev address, or prefer it: needs a
-  Resend account (resend.com, free tier) and an API key. The key must never
-  pass through the chat (not as a message, not inside a `!` command). Ask the
-  user to open their own terminal and run
-  `docslink email --provider resend --from "alerts@their-domain"`; it asks for
-  the key without showing it. (On a Mac, alternatively: copy the key, then
-  `! pbpaste | docslink email --provider resend --from "…"`.) Without a domain
-  verified in Resend (resend.com/domains, a few DNS records), use
-  `--from onboarding@resend.dev`; that only delivers to the email the Resend
-  account was opened with, which is fine when alerts go only to the founder.
 
 Then set who gets alerts and when, and prove it works:
 
@@ -333,8 +336,11 @@ signed?".
 
 - **Set up once:** `docslink sign status --json`. If not ready, run
   `docslink sign setup --name "<their name>" --email <their email> --from
-  "<Name> <sign@their-domain>" --resend-key` (they paste the Resend key when
-  asked; never ask them to type it into the chat). Setup turns on a bucket
+  "<Name> <their email>"`. Signing emails go through their mail account: if
+  `docslink alerts --json` doesn't show SMTP set up, have them run
+  `docslink email --smtp-host … --smtp-user …` in their own terminal first
+  (section 5; never ask for the password in chat). From must be that account's
+  address or one of its aliases. Setup turns on a bucket
   lock for finished documents: tell them nobody, them included, can delete
   those for the retention period (7 years by default), and use `--no-lock`
   if they don't want that.

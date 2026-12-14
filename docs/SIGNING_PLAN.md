@@ -841,6 +841,10 @@ party holds.
 
 ## 9. Email
 
+> **Changed after 0.5.0 (14 Dec 2026): Resend is gone; everything goes over
+> SMTP through the owner's own mail account.** See §19 item 36. The table and
+> notes below are the original design, kept for the record.
+
 | | Resend free (signers) | Cloudflare email binding (sender) |
 |---|---|---|
 | Used for | Invites, codes, reminders, receipts, copies to signers | Notices to the sender and the sender's own copy |
@@ -1474,8 +1478,67 @@ docs/SIGNING_RELEASE_CHECKLIST.md. Changes:
       the signature.
     - **The signers' consent text** doesn't yet say that every signer gets
       the others' IP, browser and email in the evidence.
-    - **Keys on the command line.** `--resend-key` and `docslink dev` pass
-      keys as arguments, so they can end up in shell history.
+    - **Keys on the command line.** `docslink dev` passes its local test
+      keys as arguments, so they can end up in shell history. (`--resend-key`
+      is gone; the mail password is never taken as an argument.)
+
+36. **Email over SMTP; Resend removed (14 Dec 2026, maintainer's decision).**
+    Every email (signers' invites, codes, reminders, receipts and copies;
+    alerts) now goes through the owner's own mail account over SMTP, from
+    their own address: Gmail or Workspace with an app password, Outlook,
+    Zoho, SES or any server on port 587 (STARTTLS) or 465 (TLS). There is no
+    second account and no DNS change, and mail comes from a real mailbox.
+    - **How:** `src/mail.ts` speaks SMTP over Cloudflare TCP sockets
+      (`cloudflare:sockets`), with AUTH PLAIN or LOGIN. The login is four
+      Worker secrets (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+      `SMTP_PASSWORD`), set by `docslink email --smtp-host … --smtp-user …`.
+      It asks for the password hidden, and refuses it as an argument.
+    - **Copies** attach the signed PDF, the certificate and evidence.json
+      read from the bucket when the copy is sent. The `/c/` download links
+      that Resend fetched are removed.
+    - **Budget:** 450 a day by default (under Gmail's 500), 50 kept for
+      codes; `docslink sign setup --daily-email-budget` raises it (Workspace
+      allows 2,000).
+    - **Cloudflare Email Routing** stays as an option for alerts and the
+      sender's own emails.
+    - **Old installs:** a `resend` setting or queued outbox row is read as
+      SMTP.
+    - **Tests:** a local fake mail server checks the login, envelope, headers
+      and body over the Worker's real socket path (npm test), and that
+      several emails share one connection. Unit tests check the MIME:
+      attachment bytes round-trip, line lengths, encoded names, no header
+      injection.
+    - **Live run (14 Dec 2026, test Worker on Workers Free, Gmail SMTP with
+      the maintainer's app password, every email to the maintainer's own
+      address).** Gmail delivered every email: the test alert, invites, the
+      code, the signed copy with attachments, the cancel notices. Two full
+      signings. CPU per request (wrangler tail):
+
+      | Step | CPU |
+      |---|---|
+      | `/otp` (one connection, one email) | 9-10 ms (6 ms p50 before, emails only logged) |
+      | `/verify`, `/consent`, `/sign`, `/prepared`, `/complete` | 3-11 ms, as before |
+      | Run sending 1 copy with a 1.4 MB PDF attached + 2 notices, a connection each | **29 ms** |
+      | Run sending 1 copy with the PDF linked + receipt | 9-11 ms |
+      | Run sending 2 invites, a connection each | 16-17 ms |
+      | Run sending 2 invites over one connection | 15 ms |
+      | Run sending 3 notices over one connection | 13 ms |
+      | Run sending nothing (cron) | 8-9 ms |
+
+      What follows:
+      - **Attachments:** a big attachment is the costly part, so copies
+        attach the signed PDF only when everything is at most 256 KB
+        (`attachMaxBytes`). Above that, the PDF comes as a signed 7-day
+        link (`/c/<id>/pdf/…`, only for a completed request), and the
+        certificate and evidence are still attached.
+      - **One connection per run:** each run (and each alert check) sends
+        all its emails over one connection.
+      - **Still over 10 ms:** a connection costs about 4 ms of CPU (TLS in
+        the isolate; an HTTPS email API cost under 1 ms because `fetch`'s TLS
+        isn't billed), plus 1-2 ms per email. So a run that sends email
+        lands at 10-15 ms, above the Free plan's nominal 10 ms. Cloudflare
+        refused none of them, the 29 ms one included, but that isn't
+        promised. On Workers Paid it doesn't matter.
 
 **Measured in M1 (local, wrangler dev, M3 Pro):** dashboard finish of a
 3-page request end to end 205 ms (fetch inputs, build in Chromium, /prepared,

@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS sign_outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON sign_outbox (sent_at, not_before);
 
--- Resend emails sent per UTC day, by kind ('code' or 'other'), for the daily budget.
+-- Emails sent per UTC day, by kind ('code' or 'other'), for the daily budget.
 CREATE TABLE IF NOT EXISTS sign_email_days (
 	day TEXT NOT NULL,
 	kind TEXT NOT NULL,
