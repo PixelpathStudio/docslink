@@ -91,22 +91,52 @@ document.addEventListener("click", (e) => {
 });
 
 // ── sign in ──────────────────────────────────────────────────────────────────
-function signIn(msg = "") {
+function signIn(msg = "", useKey = false) {
 	document.getElementById("tabs").hidden = true;
 	document.getElementById("signout").hidden = true;
-	main.innerHTML = `<form class="login card">
+	const draw = (passwords) => {
+		const withPassword = passwords && !useKey;
+		main.innerHTML = `<form class="login card">
 		<h1>Sign in</h1>
 		${msg ? `<div class="state"><i></i>${esc(msg)}</div>` : ""}
-		<label class="f"><span>Key</span><input type="password" autocomplete="off" required autofocus></label>
-		<label class="check"><input type="checkbox"> Remember on this device</label>
+		${
+			withPassword
+				? `<label class="f"><span>Name</span><input name="name" autocomplete="username" autocapitalize="off" required autofocus></label>
+		<label class="f"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>`
+				: `<label class="f"><span>Key</span><input name="key" type="password" autocomplete="off" required autofocus></label>`
+		}
+		<label class="check"><input type="checkbox"> Remember on this device${withPassword ? " (30 days)" : ""}</label>
 		<button class="btn" style="width:100%">Open dashboard</button>
-		<div class="s">Run <code>docslink dashboard</code> to open this signed in.</div></form>`;
-	main.querySelector("form").onsubmit = (e) => {
-		e.preventDefault();
-		token = main.querySelector("input[type=password]").value.trim();
-		(main.querySelector("input[type=checkbox]").checked ? localStorage : sessionStorage).setItem(KEY, token);
-		route();
+		<div class="s">${
+			withPassword
+				? `<a href="#" data-key>Use the owner key instead</a>`
+				: `Run <code>docslink dashboard</code> to open this signed in.${passwords ? ` Or <a href="#" data-pw>sign in with a name and password</a>.` : ""}`
+		}</div></form>`;
+		const form = main.querySelector("form");
+		form.querySelector("[data-key]")?.addEventListener("click", (e) => (e.preventDefault(), signIn("", true)));
+		form.querySelector("[data-pw]")?.addEventListener("click", (e) => (e.preventDefault(), signIn("", false)));
+		form.onsubmit = async (e) => {
+			e.preventDefault();
+			const remember = form.querySelector("input[type=checkbox]").checked;
+			if (withPassword) {
+				const btn = form.querySelector("button");
+				btn.disabled = true;
+				const r = await fetch("/api/login", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ name: form.elements.name.value, password: form.elements.password.value, remember }),
+				}).catch(() => null);
+				const d = r ? await r.json().catch(() => ({})) : {};
+				if (!r || !r.ok || !d.session) return signIn(d.error || "Couldn't sign in. Check your connection.");
+				token = d.session;
+			} else token = form.elements.key.value.trim();
+			(remember ? localStorage : sessionStorage).setItem(KEY, token);
+			route();
+		};
 	};
+	fetch("/api/login")
+		.then((r) => (r.ok ? r.json() : {}))
+		.then((d) => draw(!!d.passwords), () => draw(false));
 }
 document.getElementById("signout").onclick = () => {
 	sessionStorage.removeItem(KEY);
@@ -148,8 +178,9 @@ async function route() {
 		if (e.auth) {
 			sessionStorage.removeItem(KEY);
 			localStorage.removeItem(KEY);
+			const wasSession = token?.startsWith("s1.");
 			token = null;
-			signIn("That key didn't work.");
+			signIn(wasSession ? "Your sign-in has ended. Sign in again." : "That key didn't work.");
 		} else main.innerHTML = `<div class="card empty">Couldn't load this (${esc(e.message)}).</div>`;
 	}
 }

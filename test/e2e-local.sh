@@ -133,6 +133,34 @@ if (!(last.inConnection === 10 && last.to[0] === "<owner@example.com>")) { conso
 $CLI email look --reset --json | grep -q '"color": "#18181b"' || die "look reset"
 pass "email look: preview (files and --send over one connection), brand and wording used when sent, bad input refused, reset"
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCSLINK_URL/dashboard") == 200 ]] || die "dashboard"
+# Dashboard sign-in with a name and password
+L="$DOCSLINK_URL/api/login"
+[[ $(curl -s "$L") == '{"passwords":false}' ]] || die "login off with no users"
+DOCSLINK_PASSWORD=short $CLI users add jane --json >/dev/null 2>&1 && die "short password taken"
+$CLI users add jane --password x --json >/dev/null 2>&1 && die "password as argument taken"
+DOCSLINK_PASSWORD="correct horse battery" $CLI users add Jane --json | grep -q '"name": "jane"' || die "users add"
+[[ $(curl -s "$L") == '{"passwords":true}' ]] || die "login on"
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+[[ $(code -X POST -H 'Content-Type: application/json' -d '{"name":"jane","password":"wrong password!"}' "$L") == 401 ]] || die "wrong password"
+[[ $(code -X POST -H 'Content-Type: application/json' -d '{"name":"nobody","password":"correct horse battery"}' "$L") == 401 ]] || die "unknown name"
+SESSION=$(curl -s -X POST -H 'Content-Type: application/json' -d '{"name":"JANE","password":"correct horse battery"}' "$L" | node -pe 'JSON.parse(require("fs").readFileSync(0)).session')
+[[ $SESSION == s1.* ]] || die "sign in"
+[[ $(code -H "Authorization: Bearer $SESSION" "$DOCSLINK_URL/api/links") == 200 ]] || die "session reads links"
+[[ $(code -H "Authorization: Bearer $SESSION" "$DOCSLINK_URL/api/users") == 403 ]] || die "session can't manage users"
+[[ $(code -H "Authorization: Bearer ${SESSION%?}x" "$DOCSLINK_URL/api/links") == 404 ]] || die "forged session"
+EXPIRED=$(node -e 'const [a,n,e,s]=process.argv[1].split(".");console.log([a,n,"1000",s].join("."))' "$SESSION")
+[[ $(code -H "Authorization: Bearer $EXPIRED" "$DOCSLINK_URL/api/links") == 404 ]] || die "changed expiry"
+DOCSLINK_PASSWORD="another good password" $CLI users add jane --json | grep -q '"updated": true' || die "password change"
+[[ $(code -H "Authorization: Bearer $SESSION" "$DOCSLINK_URL/api/links") == 404 ]] || die "password change ends sessions"
+SESSION=$(curl -s -X POST -H 'Content-Type: application/json' -d '{"name":"jane","password":"another good password"}' "$L" | node -pe 'JSON.parse(require("fs").readFileSync(0)).session')
+$CLI users --json | grep -q '"name": "jane"' || die "users list"
+$CLI users remove jane --json >/dev/null || die "users remove"
+[[ $(code -H "Authorization: Bearer $SESSION" "$DOCSLINK_URL/api/links") == 404 ]] || die "removed user signed out"
+DOCSLINK_PASSWORD="limit test password" $CLI users add rate --json >/dev/null
+for i in $(seq 10); do code -X POST -H 'Content-Type: application/json' -d '{"name":"rate","password":"nope nope nope"}' "$L" >/dev/null; done
+[[ $(code -X POST -H 'Content-Type: application/json' -d '{"name":"rate","password":"limit test password"}' "$L") == 429 ]] || die "too many tries wait"
+$CLI users remove rate --json >/dev/null
+pass "dashboard sign-in: names and passwords, sessions end on change/removal/forgery, users need the key, guessing slowed"
 pass "dashboard page"
 
 $CLI watch --every 5m >/dev/null 2>&1 && die "watch accepted a 5 minute poll"

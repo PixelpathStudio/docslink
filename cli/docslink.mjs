@@ -967,9 +967,78 @@ async function cmdDashboard(args) {
 	console.log(`Opened ${t.url}/dashboard in your browser.`);
 }
 
-function cmdToken(args) {
-	const { token } = target(args);
-	process.stdout.write(`${token}\n`);
+async function cmdToken(args) {
+	if (!args.rotate) {
+		const { token } = target(args);
+		process.stdout.write(`${token}\n`);
+		return;
+	}
+	// A new owner key: the old one stops working, and every dashboard sign-in ends.
+	const cfg = loadConfig();
+	if (!cfg.databaseId || !cfg.url) fail("Rotating the key needs this machine's `docslink init` (it sets the Worker secret).");
+	const next = randomBytes(24).toString("base64url");
+	step("Setting a new owner key (DOCSLINK_TOKEN)");
+	await wrangler(["secret", "put", "DOCSLINK_TOKEN", "-c", writeWranglerConfig(cfg)], { input: next, quiet: true });
+	cfg.token = next;
+	saveConfig(cfg);
+	let okay = false;
+	for (let i = 0; i < 12 && !okay; i++) {
+		okay = await fetch(`${cfg.url}/api/links`, { headers: { Authorization: `Bearer ${next}` } }).then((r) => r.ok, () => false);
+		if (!okay) await new Promise((r) => setTimeout(r, 3000));
+	}
+	if (!okay) fail(`The new key is saved in ${CONFIG_FILE} but the Worker hasn't accepted it yet; try \`docslink links\` in a minute.`);
+	out(args, { rotated: true, configFile: CONFIG_FILE }, () =>
+		[
+			`New key saved in ${CONFIG_FILE}. The old key no longer works, and everyone signed in to the dashboard is signed out.`,
+			"Also update anywhere else you put the key: DOCSLINK_TOKEN in your shell or CI, and a skill zip made with --with-token (make it again).",
+		].join("\n"),
+	);
+}
+
+/** Dashboard users who sign in with a name and password (src/login.ts):
+ *   docslink users                      list them
+ *   docslink users add <name>           asks for the password (hidden), twice; again to change it
+ *   docslink users remove <name>        signs them out and removes them
+ * The password is hashed here (PBKDF2-SHA256, 100,000 rounds by default, about
+ * 20 ms of Worker CPU per sign-in on the Free plan; --iterations up to
+ * 1,000,000 on Workers Paid); only the salt and hash go to the Worker. */
+async function cmdUsers(args) {
+	const t = target(args);
+	const [sub, name] = args._;
+	if (!sub || sub === "list") {
+		const r = await call(t, "GET", "/api/users");
+		return out(args, r, () =>
+			r.users.length
+				? [`Dashboard users (sign in at ${t.url}/dashboard with a name and password):`, ...r.users.map((u) => `  ${u.name.padEnd(24)} added ${u.created.slice(0, 10)}`)].join("\n")
+				: "No dashboard users: the dashboard opens with the owner key (docslink dashboard). Add one: docslink users add <name>",
+		);
+	}
+	if (sub === "add") {
+		if (!name) fail("Usage: docslink users add <name>");
+		if (args.password !== undefined) fail("Never pass a password as an argument; type it at the prompt.");
+		let password = process.env.DOCSLINK_PASSWORD || "";
+		if (!password && !process.stdin.isTTY) password = readFileSync(0, "utf8").trim();
+		if (!password && process.stdin.isTTY) {
+			password = await askHidden(`Password for ${name} (at least 12 characters; it won't be shown): `);
+			if ((await askHidden("Again: ")) !== password) fail("The two passwords don't match.");
+		}
+		if (password.length < 12) fail("Use a password of at least 12 characters.");
+		const salt = randomBytes(16);
+		const iterations = args.iterations ? Number(args.iterations) : 100_000;
+		if (!Number.isInteger(iterations) || iterations < 100_000 || iterations > 1_000_000) fail("--iterations: 100000 to 1000000.");
+		const { pbkdf2Sync } = await import("node:crypto");
+		const hash = pbkdf2Sync(password, salt, iterations, 32, "sha256");
+		const r = await call(t, "PUT", "/api/users", JSON.stringify({ name, salt: salt.toString("base64"), hash: hash.toString("base64"), iterations }), { "Content-Type": "application/json" });
+		return out(args, r, () =>
+			`${r.updated ? "Changed the password for" : "Added"} ${r.name}. Sign in at ${t.url}/dashboard with that name and password.${r.updated ? " Their other sign-ins have ended." : ""}`,
+		);
+	}
+	if (sub === "remove") {
+		if (!name) fail("Usage: docslink users remove <name>");
+		const r = await call(t, "DELETE", `/api/users/${encodeURIComponent(name)}`);
+		return out(args, r, () => `Removed ${r.removed}; they're signed out.`);
+	}
+	fail("Usage: docslink users [list] | users add <name> | users remove <name>");
 }
 
 function cmdConfig(args) {
@@ -1101,7 +1170,10 @@ Signing (preview)
 
 Other
   docslink config                 where docslink points (never prints the token)
-  docslink token                  print the owner token (keep it private)
+  docslink token                  print the owner key (keep it private)
+  docslink token --rotate         make a new owner key: the old one stops working, everyone is signed out
+  docslink users [add|remove <name>]
+               dashboard sign-in with a name and password, as well as the key (asks for the password, hidden)
   docslink install-skill [--claude] [--codex] [--dest dir] [--zip file.zip [--with-token]]
                install the Agent Skill for Claude Code (~/.claude/skills) and Codex (~/.codex/skills),
                or zip it for upload to Claude.ai / the desktop app
@@ -1109,7 +1181,7 @@ Other
 Every command takes --json, and --url / --token (or DOCSLINK_URL / DOCSLINK_TOKEN).
 Config: ${CONFIG_FILE}`;
 
-const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, alerts: cmdAlerts, email: cmdEmail, "install-skill": cmdInstallSkill, doctor: cmdDoctor, sign: (args) => cmdSign(args, { target, call, fail, out, step, wrangler, writeWranglerConfig, loadConfig, saveConfig, askHidden, table, CONFIG_DIR }) };
+const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, users: cmdUsers, config: cmdConfig, alerts: cmdAlerts, email: cmdEmail, "install-skill": cmdInstallSkill, doctor: cmdDoctor, sign: (args) => cmdSign(args, { target, call, fail, out, step, wrangler, writeWranglerConfig, loadConfig, saveConfig, askHidden, table, CONFIG_DIR }) };
 
 async function run() {
 	const [cmd, ...rest] = process.argv.slice(2);

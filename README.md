@@ -61,6 +61,10 @@ for people changing the code.
      has the command. Then show them every email with `docslink email preview`
      and offer their own brand and wording (SKILL.md section 7).
    - The name readers see in link previews (`--site-name`).
+   - How they'll sign in to the dashboard: with the key only (`docslink
+     dashboard` opens it signed in), or also with a name and password
+     (`docslink users add <name>`, typed in their own terminal). See
+     [Signing in to the dashboard](#signing-in-to-the-dashboard).
 5. **Run `docslink init`.** It opens Cloudflare's login page in the user's
    browser. Tell the user to click **Allow** there. They do this themselves,
    and you never log in for them.
@@ -247,6 +251,51 @@ Without a valid token every `/api/*` path answers 404.
 - **Alerts**: who gets an email when a link is read, and when (*when they
   finish*, with time per page; or *as soon as they open*), plus "send test email".
 
+### Signing in to the dashboard
+
+Anyone can load `/dashboard`, but it shows only a sign-in form; every piece
+of data comes from `/api/*`, which answers nothing without a valid sign-in.
+The code is public; the key is not: each install makes its own.
+
+- **The owner key** (always on). `docslink init` makes a random key (24
+  random bytes) for this install, saves it in `~/.config/docslink/config.json`
+  (readable only by you) and as the Worker secret `DOCSLINK_TOKEN`. The CLI
+  and your agent use it, and `docslink dashboard` opens the dashboard signed
+  in with it (the key travels after `#` in the address, which browsers never
+  send to a server). Keep it like a password.
+- **Names and passwords** (optional). For teammates, other devices, or if you
+  just prefer a login:
+
+  ```bash
+  docslink users add jane        # asks for Jane's password twice, hidden (12+ characters)
+  docslink users                 # who can sign in
+  docslink users remove jane     # signs Jane out and removes her
+  ```
+
+  The dashboard then asks for a name and password (the key still works:
+  "Use the owner key instead"). The password is hashed on your computer
+  (PBKDF2-SHA256, 100,000 rounds; `--iterations` up to 1,000,000 on Workers
+  Paid, since each sign-in costs Worker CPU); only the salt and hash are
+  stored, in your bucket. A sign-in lasts 12 hours, or 30 days with
+  "Remember". After 10 wrong tries from one address (or 30 for one name)
+  sign-in waits 15 minutes. Every user can do everything in the dashboard;
+  only the owner key can add or remove users. There are no roles yet.
+
+**Make a new key** when it may have leaked (pasted somewhere, a laptop lost,
+someone left the team), or now and then:
+
+```bash
+docslink token --rotate
+```
+
+The old key stops working at once and everyone is signed out of the
+dashboard (users sign in again with their passwords). Then update anything
+else that holds the key: `DOCSLINK_TOKEN` in a shell or CI, and a skill zip
+made with `--with-token` (make it again). Links you've sent keep working,
+and signing links don't use the key.
+
+### Email alerts
+
 Alerts are checked every 10 minutes by a Cron Trigger. Each visit is emailed
 once. Two ways to send:
 
@@ -429,7 +478,9 @@ docslink is built to tell you whether a document was read, not who the reader is
 - **No cookies, no local storage, no fingerprinting, no third-party scripts.**
   The viewer page sets nothing, so it needs no cookie banner.
 - **No IP addresses.** Location is Cloudflare's own lookup of the connection
-  (city, region, country), stored as text; the IP is never read or stored.
+  (city, region, country), stored as text; a reader's IP is never read or
+  stored. (Only wrong dashboard sign-ins keep a keyed one-way hash of the
+  address, for a day, to slow down guessing.)
 - **Visits are anonymous.** `visit` is a random id made per page load and
   forgotten when the tab closes. The only identity is the link itself, i.e. who
   you sent it to; forwarded links look like the same recipient.

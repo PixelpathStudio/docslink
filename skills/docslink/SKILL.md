@@ -89,6 +89,14 @@ user to install Node 22 LTS: from nodejs.org, or `nvm install 22 && nvm use
 5. **Name shown to readers**: in browser tabs and link previews (a LinkedIn or
    WhatsApp card shows it), e.g. "Acme". Suggest their company name; it's
    guessed from the domain if they skip it. Pass `--site-name "Acme"`.
+6. **Dashboard sign-in:** "How do you want to sign in to the dashboard?"
+   Options: *with my key* (recommended for one person: `docslink dashboard`
+   opens it signed in, nothing to remember), *with a name and password too*
+   (for teammates, other devices, or if they prefer a login). If a password:
+   ask for each name (e.g. their first name or email), and after `init` have
+   them run `npx --yes docslink@latest users add <name>` in their own terminal
+   for each one; it asks for the password twice, hidden. Never ask for the
+   password in chat.
 
 The user does every click in the browser and at their registrar themselves.
 Never ask for their Cloudflare password, a Cloudflare API token, or registrar
@@ -456,6 +464,22 @@ visit, sharing by drag and drop (personal or common links), and alert
 settings. `docslink dashboard` opens it in the browser already signed in. Point
 the user to it whenever they want to look for themselves.
 
+Signing in, if they ask ("someone else can open /dashboard?", "add my
+cofounder", "can I log in with a password?"):
+- Without a sign-in, `/dashboard` shows only a form and `/api/*` answers
+  nothing. Each install has its own random key, so the public code doesn't
+  help anyone in.
+- **Names and passwords:** `docslink users add <name>` (the user types the
+  password in their own terminal, 12+ characters), `docslink users --json`,
+  `docslink users remove <name>` (signs them out). Every user sees and can do
+  everything in the dashboard; there are no roles yet. Only the key manages
+  users. A sign-in lasts 12 hours (30 days with "Remember"); 10 wrong tries
+  from one place make it wait 15 minutes.
+- **New key:** `docslink token --rotate` when the key may have leaked or
+  someone with it left. It signs everyone out; tell the user to update
+  `DOCSLINK_TOKEN` anywhere else they set it and to remake a `--with-token`
+  skill zip. Sent links and signing links keep working.
+
 ## Other commands
 
 - `docslink unshare <slug>`: turns a link off (the file and history stay). It
@@ -470,7 +494,7 @@ the user to it whenever they want to look for themselves.
 ## Rules
 
 - Never print, log or ask for the private key (`docslink token`,
-  `DOCSLINK_TOKEN`, `config.json`) or an email API key. `docslink doctor` and `docslink config` show
+  `DOCSLINK_TOKEN`, `config.json`), a dashboard password or a mail password. `docslink doctor` and `docslink config` show
   whether it is set without showing it.
 - Only upload files the user asked you to share. Links are unlisted, not
   secret: anyone with a URL can open it.

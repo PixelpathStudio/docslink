@@ -15,6 +15,8 @@
 //   PUT    /api/links/<slug>     create or replace a link (body = manifest JSON)
 //   DELETE /api/links/<slug>     turn a link off (its file stays)
 //   GET/PUT /api/settings        email alerts: who gets them, when, how they're sent
+//   GET/POST /api/login          public: is name-and-password sign-in on; sign in (src/login.ts)
+//   GET/PUT/DELETE /api/users    dashboard users (owner key only)
 //   GET/PUT /api/email/look      how emails look: brand, signer emails' texts, HTML wrapper
 //   GET    /api/email/preview    every email with sample details, in the current look
 //   POST   /api/email/preview    {to} sends them all there, marked [Preview]
@@ -27,6 +29,7 @@
 // D1 is read only by /api/*, never by the viewer, so visitors cost one write per
 // batch of events and no reads.
 
+import { checkSession, loginRoute, usersRoute } from "./login";
 import { smtpSummary } from "./mail";
 import { DEFAULT_LOOK, DEFAULT_TEXTS, PLACEHOLDERS, previewAll, readEmailLook, renderAlertTest, writeEmailLook } from "./templates";
 import {
@@ -858,20 +861,30 @@ function timingSafeEqual(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-function authorised(request: Request, env: Env): boolean {
+function bearer(request: Request): string {
 	const header = request.headers.get("Authorization") ?? "";
-	const token = header.startsWith("Bearer ")
-		? header.slice(7).trim()
-		: (request.headers.get("X-Docslink-Token") ?? "");
-	return !!env.DOCSLINK_TOKEN && !!token && timingSafeEqual(token, env.DOCSLINK_TOKEN);
+	return header.startsWith("Bearer ") ? header.slice(7).trim() : (request.headers.get("X-Docslink-Token") ?? "");
+}
+
+/** "key" for the owner key, "session" for a dashboard sign-in (src/login.ts), else null. */
+async function authorised(request: Request, env: Env): Promise<"key" | "session" | null> {
+	const token = bearer(request);
+	if (!env.DOCSLINK_TOKEN || !token) return null;
+	if (timingSafeEqual(token, env.DOCSLINK_TOKEN)) return "key";
+	return (await checkSession(env, token)) ? "session" : null;
 }
 
 async function api(request: Request, env: Env, url: URL): Promise<Response> {
 	// Unauthorised calls get a 404, so the API's existence isn't advertised.
 	if (!env.DOCSLINK_TOKEN)
 		return json({ error: "DOCSLINK_TOKEN is not set on this Worker" }, 503);
-	if (!authorised(request, env)) return json({ error: "Not found" }, 404);
 	const path = url.pathname;
+	if (path === "/api/login") return loginRoute(request, env);
+	const who = await authorised(request, env);
+	if (!who) return json({ error: "Not found" }, 404);
+	// Managing sign-ins needs the owner key itself, not a dashboard session.
+	if (path === "/api/users" || path.startsWith("/api/users/"))
+		return who === "key" ? usersRoute(request, env, path) : json({ error: "Managing users needs the owner key" }, 403);
 	const bots = url.searchParams.has("bots");
 	const method = request.method;
 	if (path.startsWith("/api/sign/")) return handleOwner(request, env, url);
