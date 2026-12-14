@@ -31,6 +31,8 @@ export interface Settings {
 		idleMinutes: number;
 		/** Also alert on common links (shared with many people). */
 		includeCommon: boolean;
+		/** Signing (preview): someone signed; everyone signed, ready to finish; someone declined. */
+		signing: { signed: boolean; ready: boolean; declined: boolean };
 	};
 	email: {
 		provider: "cloudflare" | "resend" | "none";
@@ -40,7 +42,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-	alerts: { to: [], on: "finished", idleMinutes: 10, includeCommon: true },
+	alerts: { to: [], on: "finished", idleMinutes: 10, includeCommon: true, signing: { signed: false, ready: true, declined: true } },
 	email: { provider: "none", from: "" },
 };
 
@@ -53,7 +55,7 @@ export async function readSettings(env: AlertEnv): Promise<Settings> {
 		const s = (await obj.json()) as Partial<Settings>;
 		return {
 			publicUrl: s.publicUrl,
-			alerts: { ...DEFAULT_SETTINGS.alerts, ...(s.alerts ?? {}) },
+			alerts: { ...DEFAULT_SETTINGS.alerts, ...(s.alerts ?? {}), signing: { ...DEFAULT_SETTINGS.alerts.signing, ...(s.alerts?.signing ?? {}) } },
 			email: { ...DEFAULT_SETTINGS.email, ...(s.email ?? {}) },
 		};
 	} catch {
@@ -95,6 +97,13 @@ export async function writeSettings(
 			next.alerts.idleMinutes = Math.round(n);
 		}
 		if (i.alerts.includeCommon !== undefined) next.alerts.includeCommon = !!i.alerts.includeCommon;
+		if (i.alerts.signing !== undefined) {
+			const g = i.alerts.signing as Record<string, unknown> | string;
+			// "signed,ready" or "off", or { signed, ready, declined }.
+			const on = typeof g === "string" ? new Set(g.split(/[\s,]+/).filter(Boolean)) : null;
+			for (const k of ["signed", "ready", "declined"] as const)
+				next.alerts.signing[k] = on ? on.has(k) : typeof g === "object" && g && k in g ? !!g[k] : next.alerts.signing[k];
+		}
 	}
 	if (i.email) {
 		if (i.email.provider !== undefined) {

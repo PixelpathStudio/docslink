@@ -32,6 +32,7 @@ import {
 	sendEmail,
 	writeSettings,
 } from "./alerts";
+import { handleOwner, handleSigner, signerSessionForSlug, signingRun, verifyCheck } from "./sign/routes";
 
 export interface Env {
 	DOCS: R2Bucket;
@@ -43,6 +44,12 @@ export interface Env {
 	ALLOWED_ORIGINS?: string;
 	SITE_NAME?: string;
 	DOCSLINK_TOKEN?: string;
+	/** Signing (docs/SIGNING_PLAN.md): the integrity-signature key and certificate. */
+	DOCSLINK_SIGNING_KEY?: string;
+	DOCSLINK_SIGNING_CERT?: string;
+	/** Local tests: "1" writes signing emails to R2 test/outbox/ instead of sending. */
+	DOCSLINK_EMAIL_LOG?: string;
+	SIGN_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{2,79}$/;
@@ -405,7 +412,15 @@ async function recordEvents(
 	const cf = (request as Request & { cf?: IncomingRequestCfProperties }).cf;
 	const device = deviceOf(request.headers.get("User-Agent") ?? "");
 	const rows: unknown[][] = [];
+	// Signing pages report views under the signer's sg- slug; only that signer's
+	// own page (with its session) may do so.
+	const signSlugs = new Map<string, boolean>();
+	for (const e of items as (IncomingEvent & { session?: unknown })[]) {
+		if (typeof e.slug !== "string" || !e.slug.startsWith("sg-") || signSlugs.has(e.slug)) continue;
+		signSlugs.set(e.slug, await signerSessionForSlug(env, e.slug, typeof e.session === "string" ? e.session : "").catch(() => false));
+	}
 	for (const e of items) {
+		if (typeof e.slug === "string" && e.slug.startsWith("sg-") && !signSlugs.get(e.slug)) continue;
 		if (
 			typeof e.slug !== "string" ||
 			!SLUG_RE.test(e.slug) ||
@@ -812,6 +827,20 @@ async function assetPage(
 	});
 }
 
+/** The signing page: the same private-page headers, plus a strict CSP. */
+async function signPage(request: Request, env: Env, page = "/sign.html"): Promise<Response> {
+	const res = await assetPage(request, env, page);
+	if (!res.ok) return res;
+	const headers = new Headers(res.headers);
+	headers.set(
+		"Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+	);
+	headers.set("X-Frame-Options", "DENY");
+	headers.set("Cache-Control", "no-store");
+	return new Response(res.body, { status: res.status, headers });
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
 	if (a.length !== b.length) return false;
 	let diff = 0;
@@ -835,6 +864,7 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 	const path = url.pathname;
 	const bots = url.searchParams.has("bots");
 	const method = request.method;
+	if (path.startsWith("/api/sign/")) return handleOwner(request, env, url);
 
 	if (path === "/api/stats" && method === "GET") {
 		const slug = url.searchParams.get("slug");
@@ -952,6 +982,13 @@ export default {
 				if (r.sent || r.errors.length) console.log("alerts", JSON.stringify(r));
 			}),
 		);
+		ctx.waitUntil(
+			signingRun(env)
+				.then((r) => {
+					if (Object.values(r).some((n) => n > 0)) console.log("signing", JSON.stringify(r));
+				})
+				.catch((e) => console.log("signing run failed", String(e))),
+		);
 	},
 
 	async fetch(
@@ -967,6 +1004,15 @@ export default {
 		if (request.method === "OPTIONS") return respond(null, 204, cors);
 		if (path === "/e" && request.method === "POST")
 			return recordEvents(request, env, cors);
+		if (path === "/verify/check") return verifyCheck(request, env);
+		if (path === "/verify" && (request.method === "GET" || request.method === "HEAD")) return signPage(request, env, "/verify.html");
+		if (path.startsWith("/s/") || path.startsWith("/c/")) {
+			const signed = await handleSigner(request, env, path);
+			if (signed) return signed;
+			if (/^\/s\/[A-Za-z0-9_-]{40,64}\/?$/.test(path) && (request.method === "GET" || request.method === "HEAD"))
+				return signPage(request, env);
+			return new Response("Not found", { status: 404 });
+		}
 
 		if (request.method === "GET" || request.method === "HEAD") {
 			let m = path.match(/^\/links\/([^/]+)\.json$/);

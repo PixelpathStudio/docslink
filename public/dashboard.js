@@ -1,3 +1,4 @@
+import { signTab } from "/dashboard-sign.js";
 // docslink dashboard: links and their views, recent visits, sharing a file, and
 // email alerts. Talks to /api/* with the owner token, which it takes from the
 // URL fragment (#token=…, never sent to the server) or a sign-in form, and keeps
@@ -127,6 +128,7 @@ document.addEventListener("click", (e) => {
 	go(Object.fromEntries(new URLSearchParams(a.getAttribute("href").slice(1))));
 });
 
+let signPage = null;
 async function route() {
 	if (!token) return signIn();
 	const q = new URLSearchParams(location.search);
@@ -139,6 +141,7 @@ async function route() {
 		else if (tab === "visits") await visitsPage();
 		else if (tab === "share") sharePage();
 		else if (tab === "alerts") await alertsPage();
+		else if (tab === "sign") await (signPage ??= signTab({ api, esc, when, ago, toast, go, main, token: () => token }))(q);
 		else await linksPage();
 		window.scrollTo(0, 0);
 	} catch (e) {
@@ -366,6 +369,10 @@ async function alertsPage() {
 		<div class="f"><span>Email me when someone</span></div>
 		<div class="seg"><label><input type="radio" name="on" value="finished" ${on("finished")}>Finishes</label><label><input type="radio" name="on" value="opened" ${on("opened")}>Opens</label><label><input type="radio" name="on" value="off" ${on("off")}>Off</label></div>
 		<label class="check"><input type="checkbox" id="common" ${s.alerts.includeCommon ? "checked" : ""}> Include common links</label>
+		<div class="f"><span>Signing (preview): email me when</span></div>
+		<label class="check"><input type="checkbox" id="sg-signed" ${s.alerts.signing?.signed ? "checked" : ""}> someone signs</label>
+		<label class="check"><input type="checkbox" id="sg-ready" ${s.alerts.signing?.ready ? "checked" : ""}> everyone has signed (ready to finish)</label>
+		<label class="check"><input type="checkbox" id="sg-declined" ${s.alerts.signing?.declined ? "checked" : ""}> someone declines</label>
 		<div class="row"><button class="btn" style="flex:1">Save</button>${st.ready ? '<button class="btn ghost" id="test" type="button">Send test</button>' : ""}</div>
 	</form>`;
 	const $ = (id) => main.querySelector(`#${id}`);
@@ -374,7 +381,7 @@ async function alertsPage() {
 		try {
 			await api("/api/settings", {
 				method: "PUT",
-				json: { publicUrl: location.origin, alerts: { to: $("to").value, on: main.querySelector("input[name=on]:checked").value, includeCommon: $("common").checked } },
+				json: { publicUrl: location.origin, alerts: { to: $("to").value, on: main.querySelector("input[name=on]:checked").value, includeCommon: $("common").checked, signing: { signed: $("sg-signed").checked, ready: $("sg-ready").checked, declined: $("sg-declined").checked } } },
 			});
 			toast("Saved");
 		} catch (err) {

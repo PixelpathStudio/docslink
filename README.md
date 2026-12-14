@@ -274,8 +274,112 @@ and fetches wrangler with npx when setting up, so it works without this repo.
 claude mcp add docslink -- node /path/to/docslink/mcp/server.mjs
 ```
 
-Tools: `share_file`, `list_links`, `link_stats`, `recent_visits`, `unshare_link`.
+Tools: `share_file`, `list_links`, `link_stats`, `recent_visits`, `unshare_link`, and
+for signing (preview) `send_for_signature`, `signature_status`, `list_signature_requests`,
+`finish_signed`, `remind_signers`, `void_signature_request`, `download_signed`.
 The server calls the CLI and never returns the token.
+
+## Signing (preview)
+
+Send a PDF for signature from the CLI, an agent or the dashboard. Signers get
+an email with their own link, confirm it's them with a code sent to that
+address, agree to sign electronically, read the document, adopt a typed or
+drawn signature and sign. When everyone has signed, you finish the document
+(the dashboard does it when you open the Sign tab; or `docslink sign finish`),
+and everyone gets the signed PDF, a certificate of completion and an evidence
+file.
+
+```bash
+docslink sign setup --name "Jane Doe" --email jane@acme.com --from "Acme <sign@acme.com>" --resend-key
+docslink sign send contract.pdf --to "Raj Patel <raj@beta.com>" --me --message "Signed copy back by Friday?"
+docslink sign status sr_…          # who has opened, read, signed
+docslink sign finish --all         # anything everyone has signed
+docslink sign download sr_… --dir ./signed
+docslink sign verify "./signed/contract (signed).pdf" --evidence ./signed/sr_…-evidence.json
+```
+
+In the dashboard's Sign tab you can also place fields yourself (a page
+editor: signature, initials, name, date, text, per signer), use the PDF's own
+form fields, or put `{{signature:1}}`-style tags in the document; without any
+of these a signature page is added at the end. Signers can sign in order or
+all at once, and you can be one of them.
+
+**What a signature here is.** Signers give a *simple electronic signature*:
+an email code as the identity check, a recorded consent, and their adopted
+signature on the page. Simple e-signatures are generally accepted for
+everyday business agreements (NDAs, order forms, offer letters, most
+contracts) in the US, UK and EU; in India they rest on general contract and
+evidence law rather than the IT Act's own electronic-signature rules. Some documents need more or can't
+be signed this way at all: wills, deeds, powers of attorney, property
+transfers, some notices and court papers, depending on the country. `sign
+send` warns when a title or the first pages look like one of these, and asks
+you to confirm (`--yes-excluded`). That check is a safety net, not legal
+advice. Signing is a preview until a lawyer has reviewed the consent text and
+these notes; check it fits your use before relying on it.
+
+**What protects the file.** When you finish, the PDF is built on your
+computer (the Worker never parses PDFs), and the Worker checks it starts with
+the exact document the signers saw before adding an *integrity signature*
+with your install's own certificate. Any later change to the file breaks it.
+Every step is in a hash-chained audit log, and `docslink sign verify` checks
+all of it offline: the integrity signature, the certificate, the audit chain,
+and that the pages match the recorded signatures byte for byte. Acrobat shows
+the integrity signature with a yellow "validity unknown" mark, because the
+certificate is your own and not from a certificate authority Adobe lists;
+the file is still unchanged if the signature says so.
+
+**Your own certificate.** To sign with a document-signing certificate bought
+from a certificate authority instead, run
+`docslink sign cert --p12 your-cert.p12` (it asks for the password, or takes
+`--password-env VAR`). EC P-256 and RSA keys work; the CA certificates in the
+file go into every signature. Whether Acrobat shows a green check depends on
+the CA being on Adobe's trusted list (AATL). Files saved with old RC2/3DES
+encryption are refused with the one-line OpenSSL command that re-saves them.
+
+**Timestamps.** `docslink sign setup --tsa <url>` adds a trusted time from an
+RFC 3161 timestamp server to each integrity signature (PAdES B-T). Only a
+hash is sent to that server. If it doesn't answer within 5 seconds the file
+is finished without one (B-B), and the evidence and certificate say which.
+
+**Anyone can check a file.** `<your site>/verify` works out a PDF's SHA-256 in
+the browser (the file is never uploaded) and says whether it is a document
+you finished, showing only its title, date and how many people signed.
+
+**Follow-through.** Signers who haven't signed get a reminder every 3 days
+(at most 3; `--remind`/`--no-remind`), requests expire after 30 days, and you
+hear when someone declines, a link is locked, or everyone has signed (also as
+email alerts: `docslink alerts --signing signed,ready,declined`).
+`docslink sign forget <email>` deletes what can be deleted about a person and
+says what is kept, why and until when; `docslink sign purge` deletes requests
+past their keeping time (both show what they would do first; `--yes` does it).
+Nothing is ever deleted on its own.
+
+**Size.** A signed file can be up to 2 MB (the PDF you send up to about
+1.5 MB, leaving room for the signatures and certificate pages). That keeps
+signing inside the Free plan's CPU allowance. Most contracts are well under
+it; a scanned one may not be, so compress it first.
+
+**Cost.** Nothing on Cloudflare's Free plan. Signer emails go through
+[Resend](https://resend.com) from your own domain; its free tier (100 a day)
+covers about a dozen two-signer requests a day. docslink keeps 30 of each
+day's emails for signing codes, so invites never use up the codes signers
+need.
+
+**Privacy.** For each signer the Worker records their name and email, each
+step with its time, IP address, browser and approximate location, and keeps
+them with the signed document. Finished documents can be kept in a locked
+part of your bucket (`sealed/`, on by default where Cloudflare offers bucket
+locks; skip it with `--no-lock`). While the lock rule is in place, nothing
+there can be deleted or overwritten, by the Worker or anyone else. Whoever
+controls the Cloudflare account can still remove the rule in Cloudflare, so
+the lock guards against mistakes and a misbehaving Worker, not against the
+account owner; the signed files and evidence the signers hold are what show
+nothing was changed.
+
+API (owner token): `/api/sign/status`, `/api/sign/settings`,
+`/api/sign/uploads/<id>`, `/api/sign/requests[/<id>[/remind|void|finish-inputs|original|prepared|complete|final|certificate|evidence|audit]]`.
+Signer pages live at `/s/<token>`; copies for email attachments at
+`/c/…` (signed links, 7 days).
 
 ## Privacy
 

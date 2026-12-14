@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cmdSign, SIGN_HELP } from "./sign.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -355,6 +356,11 @@ async function cmdDoctor(args) {
 			if (r.ok) {
 				const st = await r.json();
 				report.alerts = { on: st.alerts.on, to: st.alerts.to, email: st.email.provider, emailReady: st.emailStatus.ready, emailIssue: st.emailStatus.ready ? null : st.emailStatus.reason };
+				const sg = await fetch(`${t.url}/api/sign/status`, { headers: { Authorization: `Bearer ${t.token}` } }).catch(() => null);
+				if (sg?.ok) {
+					const g = await sg.json();
+					report.signing = { ready: g.ready, issues: g.issues, emailsToday: g.email.sentToday, budget: g.email.budget, codeReserve: g.email.codeReserve, lock: g.lock };
+				}
 			}
 		} catch {
 			report.reachable = false;
@@ -368,6 +374,7 @@ async function cmdDoctor(args) {
 			...(who.accounts.length ? [`Accounts    ${who.accounts.map((a) => `${a.name} (${a.id})`).join(", ")}`] : []),
 			`Set up      ${report.configured ? `yes, ${report.url}${report.reachable === false ? " (not answering)" : ""}` : "no: run `docslink init`"}`,
 			...(report.alerts ? [`Alerts      ${report.alerts.to.length && report.alerts.on !== "off" ? `${report.alerts.on} → ${report.alerts.to.join(", ")}` : "none set"}; email ${report.alerts.emailReady ? "ready" : `not ready (${report.alerts.emailIssue})`}`] : []),
+			...(report.signing ? [`Signing     ${report.signing.ready ? "ready" : `not ready (${report.signing.issues.join(" ")})`}; Resend today ${report.signing.emailsToday.code + report.signing.emailsToday.other} of ${report.signing.budget} (${report.signing.emailsToday.code} codes, ${report.signing.codeReserve} kept for codes); lock ${report.signing.lock}`] : []),
 			...(report.domainCheck ? [`Domain      ${report.domainCheck.apex ?? args.domain}: ${report.domainCheck.onCloudflare ? "on Cloudflare DNS, can be used" : report.domainCheck.apex ? `DNS is at ${report.domainCheck.dnsHost ?? report.domainCheck.ns[0]}, not Cloudflare: move its nameservers to Cloudflare, or use workers.dev for now` : "not found in DNS (not registered yet, or a typo?)"}`] : []),
 			...(report.domainCheck?.mailElsewhere ? [`Mail        ${report.domainCheck.apex} already receives email (${report.domainCheck.mx[0]}): send alerts with Resend, not Cloudflare Email Routing`] : []),
 		].join("\n"),
@@ -737,6 +744,7 @@ async function cmdAlerts(args) {
 	if (args.off) change.alerts.on = "off";
 	if (args.common !== undefined) change.alerts.includeCommon = args.common !== false;
 	if (args.idle) change.alerts.idleMinutes = parseDuration(args.idle, 10);
+	if (args.signing !== undefined) change.alerts.signing = args.signing === false ? "off" : String(args.signing);
 	const s = Object.keys(change.alerts).length
 		? await call(t, "PUT", "/api/settings", JSON.stringify(change), { "Content-Type": "application/json" })
 		: await call(t, "GET", "/api/settings");
@@ -745,6 +753,7 @@ async function cmdAlerts(args) {
 			`Alerts      ${s.alerts.on === "off" ? "off" : s.alerts.on === "opened" ? "as soon as a link is opened" : `when a visit finishes (${s.alerts.idleMinutes} quiet min)`}`,
 			`To          ${s.alerts.to.join(", ") || "(nobody yet: docslink alerts --to you@example.com)"}`,
 			`Common      ${s.alerts.includeCommon ? "included" : "personal links only"}`,
+			`Signing     ${Object.entries(s.alerts.signing || {}).filter(([, v]) => v).map(([k]) => k).join(", ") || "off"}  (--signing signed,ready,declined | off)`,
 			`Email       ${s.email.provider === "none" ? "not set up: docslink email --provider cloudflare|resend --from …" : `${s.email.provider}${s.email.from ? `, from ${s.email.from}` : ""}`}`,
 			`Status      ${s.emailStatus.reason}`,
 		].join("\n"),
@@ -859,8 +868,26 @@ async function cmdDev(args) {
 	const conf = writeWranglerConfig(cfg, { local: true });
 	const state = resolve(args.persist || join(CONFIG_DIR, "dev-state"));
 	await wrangler(["d1", "migrations", "apply", cfg.database, "--local", "--persist-to", state, "-c", conf], { input: "y\n", quiet: true });
+	// Signing (preview): a test certificate kept with the local state, and emails
+	// written to R2 test/outbox/ instead of sent (--send-email to really send).
+	const signVars = [];
+	try {
+		const file = join(state, "dev-signing.json");
+		let dev = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+		if (!dev) {
+			const { makeSelfSigned } = await import("../lib/sign-cert.mjs");
+			const made = await makeSelfSigned({ siteName: "docslink dev" });
+			dev = { key: made.keyPkcs8B64, cert: made.certPem.replace(/\n/g, "") };
+			mkdirSync(state, { recursive: true });
+			writeFileSync(file, JSON.stringify(dev), { mode: 0o600 });
+		}
+		signVars.push("--var", `DOCSLINK_SIGNING_KEY:${dev.key}`, "--var", `DOCSLINK_SIGNING_CERT:${dev.cert}`);
+	} catch (e) {
+		console.log(`(signing off locally: ${e.message})`);
+	}
+	if (!args["send-email"]) signVars.push("--var", "DOCSLINK_EMAIL_LOG:1");
 	console.log(`Local docslink on http://localhost:${port}  (DOCSLINK_URL=http://localhost:${port} DOCSLINK_TOKEN=${token})`);
-	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCSLINK_TOKEN:${token}`, "--test-scheduled"]);
+	await wrangler(["dev", "-c", conf, "--local", "--port", port, "--persist-to", state, "--var", `DOCSLINK_TOKEN:${token}`, ...signVars, "--test-scheduled"]);
 }
 
 async function cmdInstallSkill(args) {
@@ -873,7 +900,8 @@ async function cmdInstallSkill(args) {
 		copyFileSync(fileURLToPath(import.meta.url), join(dest, "scripts/docslink.mjs"));
 		chmodSync(join(dest, "scripts/docslink.mjs"), 0o755);
 		// The Worker itself, so the agent can run `init` and `deploy` from the skill.
-		for (const dir of ["src", "public", "migrations"]) cpSync(join(ROOT, dir), join(dest, dir), { recursive: true });
+		copyFileSync(join(ROOT, "cli/sign.mjs"), join(dest, "scripts/sign.mjs"));
+		for (const dir of ["src", "public", "migrations", "lib"]) cpSync(join(ROOT, dir), join(dest, dir), { recursive: true });
 		copyFileSync(join(ROOT, "package.json"), join(dest, "package.json"));
 		if (withToken) {
 			const t = target(args);
@@ -933,9 +961,13 @@ Views
 Email alerts
   docslink email --provider cloudflare|resend --from alerts@yourdomain.com [--key re_…]
                how alert emails are sent (Cloudflare Email Routing: free, domain on Cloudflare; or Resend)
-  docslink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--no-common]
+  docslink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--no-common] [--signing signed,ready,declined|off]
                who gets an email when a link is read (checked every 10 min)
   docslink alerts test [--to x]   send a test email;  docslink alerts run: check now
+
+Signing (preview)
+  docslink sign …                 send PDFs for e-signature: setup, send, list, status, remind, void, finish,
+               download, verify. Run \`docslink sign help\`
 
 Other
   docslink config                 where docslink points (never prints the token)
@@ -947,7 +979,7 @@ Other
 Every command takes --json, and --url / --token (or DOCSLINK_URL / DOCSLINK_TOKEN).
 Config: ${CONFIG_FILE}`;
 
-const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, alerts: cmdAlerts, email: cmdEmail, "install-skill": cmdInstallSkill, doctor: cmdDoctor };
+const COMMANDS = { init: cmdInit, deploy: cmdDeploy, dev: cmdDev, share: cmdShare, links: cmdLinks, list: cmdLinks, stats: cmdStats, visits: cmdVisits, unshare: cmdUnshare, watch: cmdWatch, dashboard: cmdDashboard, token: cmdToken, config: cmdConfig, alerts: cmdAlerts, email: cmdEmail, "install-skill": cmdInstallSkill, doctor: cmdDoctor, sign: (args) => cmdSign(args, { target, call, fail, out, step, wrangler, writeWranglerConfig, loadConfig, saveConfig, askHidden, table, CONFIG_DIR }) };
 
 async function run() {
 	const [cmd, ...rest] = process.argv.slice(2);

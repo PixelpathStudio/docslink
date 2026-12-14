@@ -94,4 +94,7 @@ $CLI unshare "$SLUG" >/dev/null
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCSLINK_URL/links/$SLUG.json") == 404 ]] || die "unshare"
 pass "unshare"
 
+# Signing (preview): the whole flow against this same local Worker.
+node test/sign/run.mjs e2e "$WORK" || die "signing end to end"
+
 echo "All end-to-end checks passed."

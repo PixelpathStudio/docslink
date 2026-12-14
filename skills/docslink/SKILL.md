@@ -326,6 +326,57 @@ fails, read its message: it says what's missing. `docslink alerts --json` and
 `docslink doctor --json` show the current state. The same settings are on the
 dashboard's **Alerts** tab.
 
+## 6. Signatures (preview)
+
+When the user says "send this for signature", "get this signed" or "has X
+signed?".
+
+- **Set up once:** `docslink sign status --json`. If not ready, run
+  `docslink sign setup --name "<their name>" --email <their email> --from
+  "<Name> <sign@their-domain>" --resend-key` (they paste the Resend key when
+  asked; never ask them to type it into the chat). Setup turns on a bucket
+  lock for finished documents: tell them nobody, them included, can delete
+  those for the retention period (7 years by default), and use `--no-lock`
+  if they don't want that.
+- **Ask in one go** what you can't tell: each signer's name and email, whether
+  they sign too (`--me`, signs last), the order (in order is the default;
+  `--parallel` for everyone at once), an optional message, expiry (30 days).
+- **Send:** `docslink sign send <file.pdf> --to "Name <email>; Name <email>"
+  [--me] [--title "…"] [--message "…"] --json`. Without `{{signature:1}}` tags
+  in the PDF a signature page is added at the end; for exact placement the
+  user can add tags (`{{signature:1}}`, `{{date:1}}`, `{{initials:2}}`,
+  `{{name:1}}`, `{{text:1:Title}}`) to the document.
+- **Excluded documents:** if send says the document may not suit a simple
+  e-signature (wills, deeds, powers of attorney…), tell the user in plain
+  words and only re-run with `--yes-excluded` if they say so.
+- **Status:** `docslink sign status <id> --json`. Report it as a person would:
+  "Raj opened it this morning and read all 4 pages; he hasn't signed yet."
+- **Finishing:** when status is `ready_to_finish`, run `docslink sign finish
+  <id>` (or `--all`) and say so: the copies go to everyone within 10 minutes.
+- **Deletion requests:** `docslink sign forget <email> --json` first (a dry
+  run), tell the user what would be deleted and what is kept (with its reason
+  and date), and only add `--yes` if they agree. `docslink sign purge` works
+  the same way for requests past their keeping time.
+- **Size:** signing takes PDFs up to about 1.5 MB (2 MB once signed), to
+  stay on Cloudflare's Free plan. For a bigger file, suggest compressing it
+  (e.g. lower image quality) before sending; don't raise the limit unless the
+  user says they are on a paid Workers plan.
+- **Alerts:** `docslink alerts --signing signed,ready,declined` (or `off`).
+- **Own certificate:** `docslink sign cert --p12 <file>`; let the user type
+  the password at the prompt (or `--password-env VAR`). Never ask them to
+  paste it into the chat.
+- **Timestamps:** `docslink sign setup --tsa <url>` (only a hash is sent);
+  `--no-tsa` turns them off.
+- **Checking a file:** point people to `<site>/verify` (hashes in the
+  browser), or run `docslink sign verify <file> --evidence <evidence.json>`.
+- **Copies:** `docslink sign download <id> --dir <folder>` then `docslink sign
+  verify <pdf> --evidence <json>`.
+- **Never** print tokens or signer links (they go only to each signer's
+  email), sign or click anything on someone's behalf, or say a paid plan is
+  needed. Say "simple electronic signature"; never call it qualified,
+  advanced, court-admissible or "legally binding everywhere". Mention once
+  that signing is a preview.
+
 ## Dashboard
 
 `<url>/dashboard` on the user's domain: every link with its views, each

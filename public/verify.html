@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>{{SITE_NAME}} · Check a signed document</title>
+<link rel="stylesheet" href="/sign.css">
+</head>
+<body>
+<header class="top"><span class="site">{{SITE_NAME}}</span><span class="preview" title="Signing is in preview">Signing preview</span></header>
+<main>
+<div class="card">
+<h1>Check a signed document</h1>
+<p class="muted">Choose a PDF you received. Your browser works out its fingerprint (SHA-256); only that is sent, never the file. You'll see whether it is a finished document from {{SITE_NAME}}, exactly as it was finished.</p>
+<label class="drop" id="drop"><input type="file" id="file" accept="application/pdf,.pdf"><span>Choose or drop a PDF</span></label>
+<div id="out" aria-live="polite"></div>
+<details><summary>What this does and doesn't show</summary>
+<p>A match means the file is byte for byte the one {{SITE_NAME}} finished. Any change, even re-saving it, gives a different fingerprint.</p>
+<p>It shows only the title, the date and how many people signed. For the full check (the integrity signature, the original's hash, the signing record), run <code>npx docslink sign verify file.pdf --evidence evidence.json</code>.</p>
+<p>The signers' signatures are simple electronic signatures.</p>
+</details>
+</div>
+</main>
+<script type="module" src="/verify.js"></script>
+</body>
+</html>

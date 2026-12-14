@@ -73,6 +73,55 @@ const TOOLS = [
 		description: "Turn a link off so it stops opening. Its file and view history are kept.",
 		inputSchema: { type: "object", properties: { slug: { type: "string" } }, required: ["slug"] },
 	},
+	{
+		name: "send_for_signature",
+		description:
+			"Preview. Send a local PDF for e-signature (simple electronic signatures with an integrity signature). Signers get an email with their own link and confirm with an emailed code. Without {{signature:1}} tags in the PDF, a signature page is added. If the tool says the document looks like an excluded type (will, deed, power of attorney…), tell the user and only retry with confirm_excluded if they say so. Never sign on anyone's behalf.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				path: { type: "string", description: "Absolute path of the PDF" },
+				signers: { type: "array", items: { type: "string" }, description: "In signing order, e.g. ['Jane Doe <jane@acme.com>']" },
+				include_me: { type: "boolean", description: "The user signs too (last)" },
+				title: { type: "string" },
+				message: { type: "string", description: "A short note in the invite" },
+				parallel: { type: "boolean", description: "Everyone at once instead of in order" },
+				expires_days: { type: "number" },
+				confirm_excluded: { type: "boolean", description: "Only after the user confirmed an excluded-type warning" },
+			},
+			required: ["path", "signers"],
+		},
+	},
+	{
+		name: "signature_status",
+		description: "Preview. Who has signed a request, who opened it (pages read, time), and its recent events. Without id: whether signing is set up.",
+		inputSchema: { type: "object", properties: { id: { type: "string", description: "Request id (sr_…)" } } },
+	},
+	{
+		name: "list_signature_requests",
+		description: "Preview. Every signing request with its status and how many have signed.",
+		inputSchema: { type: "object", properties: { status: { type: "string", enum: ["sent", "ready_to_finish", "completed", "declined", "voided", "expired"] } } },
+	},
+	{
+		name: "finish_signed",
+		description: "Preview. Finish a request everyone has signed: builds the signed PDF on this computer, the Worker adds its integrity signature and emails everyone their copy. Use all=true for every request waiting.",
+		inputSchema: { type: "object", properties: { id: { type: "string" }, all: { type: "boolean" } } },
+	},
+	{
+		name: "remind_signers",
+		description: "Preview. Email the signers who haven't signed yet their link again (or one signer by email).",
+		inputSchema: { type: "object", properties: { id: { type: "string" }, signer: { type: "string" } }, required: ["id"] },
+	},
+	{
+		name: "void_signature_request",
+		description: "Preview. Cancel a request that isn't finished. Signers who had the link are told. Confirm with the user first.",
+		inputSchema: { type: "object", properties: { id: { type: "string" }, reason: { type: "string" } }, required: ["id"] },
+	},
+	{
+		name: "download_signed",
+		description: "Preview. Save a completed request's signed PDF, certificate and evidence.json to a folder, and verify them offline.",
+		inputSchema: { type: "object", properties: { id: { type: "string" }, dir: { type: "string", description: "Absolute folder path" } }, required: ["id", "dir"] },
+	},
 ];
 
 function cli(args) {
@@ -84,25 +133,81 @@ function cli(args) {
 	});
 }
 
+// Every value here comes from the model, so none may become a CLI flag: an id
+// like "--url=https://elsewhere" would otherwise send the owner token there.
+// Option values go as one "--name=value" argument (the parser never reads the
+// value as a flag); a positional value that starts with "-" is refused.
+class BadArg extends Error {}
+const opt = (name, v) => `--${name}=${String(v)}`;
+const pos = (v, what) => {
+	const s = String(v ?? "");
+	if (!s || s.startsWith("-")) throw new BadArg(`${what} can't be empty or start with "-".`);
+	return s;
+};
+const SIGN_ID = /^sr_[a-z2-7]{26}$/;
+const signId = (v) => {
+	const s = String(v ?? "");
+	if (!SIGN_ID.test(s)) throw new BadArg("That isn't a signature request id (sr_…).");
+	return s;
+};
+
 async function callTool(name, a = {}) {
+	try {
+		return await runTool(name, a);
+	} catch (e) {
+		if (e instanceof BadArg) return { isError: true, text: e.message };
+		throw e;
+	}
+}
+
+async function runTool(name, a) {
 	switch (name) {
 		case "share_file": {
-			const args = ["share", String(a.path ?? "")];
-			if (a.title) args.push("--title", String(a.title));
-			if (Array.isArray(a.recipients) && a.recipients.length) args.push("--for", a.recipients.map(String).join(";"));
-			if (a.slug) args.push("--slug", String(a.slug), "--create");
+			const args = ["share", pos(a.path, "path")];
+			if (a.title) args.push(opt("title", a.title));
+			if (Array.isArray(a.recipients) && a.recipients.length) args.push(opt("for", a.recipients.map(String).join(";")));
+			if (a.slug) args.push(opt("slug", a.slug), "--create");
 			if (a.download === false) args.push("--no-download");
-			if (a.note) args.push("--note", String(a.note));
+			if (a.note) args.push(opt("note", a.note));
 			return cli(args);
 		}
 		case "list_links":
 			return cli(["links"]);
 		case "link_stats":
-			return cli(["stats", ...(a.slug ? [String(a.slug)] : []), ...(a.include_bots ? ["--bots"] : [])]);
+			return cli(["stats", ...(a.slug ? [pos(a.slug, "slug")] : []), ...(a.include_bots ? ["--bots"] : [])]);
 		case "recent_visits":
-			return cli(["visits", "--since", String(a.since || "7d"), ...(a.slug ? ["--slug", String(a.slug)] : [])]);
+			return cli(["visits", opt("since", a.since || "7d"), ...(a.slug ? [opt("slug", a.slug)] : [])]);
 		case "unshare_link":
-			return cli(["unshare", String(a.slug ?? "")]);
+			return cli(["unshare", pos(a.slug, "slug")]);
+		case "send_for_signature": {
+			const args = ["sign", "send", pos(a.path, "path"), opt("to", (Array.isArray(a.signers) ? a.signers : []).map(String).join(";"))];
+			if (a.include_me) args.push("--me");
+			if (a.title) args.push(opt("title", a.title));
+			if (a.message) args.push(opt("message", a.message));
+			if (a.parallel) args.push("--parallel");
+			if (a.expires_days) args.push(opt("expires", a.expires_days));
+			if (a.confirm_excluded === true) args.push("--yes-excluded");
+			return cli(args);
+		}
+		case "signature_status":
+			return cli(["sign", "status", ...(a.id ? [signId(a.id)] : [])]);
+		case "list_signature_requests":
+			return cli(["sign", "list", ...(a.status ? [opt("status", a.status)] : [])]);
+		case "finish_signed":
+			return cli(["sign", "finish", ...(a.all ? ["--all"] : [signId(a.id)])]);
+		case "remind_signers":
+			return cli(["sign", "remind", signId(a.id), ...(a.signer ? [opt("signer", a.signer)] : [])]);
+		case "void_signature_request":
+			return cli(["sign", "void", signId(a.id), ...(a.reason ? [opt("reason", a.reason)] : [])]);
+		case "download_signed": {
+			// An absolute folder, so the saved paths passed on to verify can't start with "-".
+			const dir = resolve(String(a.dir ?? "."));
+			const dl = await cli(["sign", "download", signId(a.id), opt("dir", dir)]);
+			if (dl.isError) return dl;
+			const saved = JSON.parse(dl.text).saved;
+			const v = await cli(["sign", "verify", pos(saved[0], "saved file"), opt("evidence", saved[2])]);
+			return { isError: false, text: JSON.stringify({ saved, verify: v.isError ? v.text : JSON.parse(v.text) }, null, 2) };
+		}
 		default:
 			return { isError: true, text: `Unknown tool ${name}` };
 	}
