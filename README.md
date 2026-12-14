@@ -261,6 +261,28 @@ docslink alerts --to "you@acme.com, cofounder@acme.com" --on finished
 docslink alerts test
 ```
 
+### How emails look
+
+Every email (the signing invite, reminder, code, receipt, signed copy,
+cancellation, the notices to you, and the alerts) shares one plain layout:
+a heading, the facts, one button. Put your own name, logo, colour and footer
+on them, or rewrite what each email signers get says:
+
+```bash
+docslink email preview        # every email with sample details, opened in your browser
+docslink email preview --send # the same emails, sent to your inbox (marked [Preview])
+docslink email look --brand-name "Acme" --color "#1d4ed8" --logo https://acme.com/logo.png --footer "Acme Inc · 221 Market St"
+docslink email look --email invite --subject "{{senderName}} needs your signature on {{title}}" --intro "Hi {{firstName}}, here is the agreement we discussed."
+docslink email look --layout wrapper.html   # your own HTML around {{content}}
+docslink email look --reset
+```
+
+`docslink email look` with nothing else shows every email's subject and
+opening line and the `{{placeholders}}` each one takes. The parts signing
+depends on (the code, the signing button, the deadline, the "only for you"
+note, the attachment list) stay fixed. The agent skill offers all this when it
+sets email up.
+
 ## Use it from Claude or Codex
 
 With the skill installed (see [Installing with Claude Code or Codex](#installing-with-claude-code-or-codex-for-ai-agents)),

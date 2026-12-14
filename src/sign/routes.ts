@@ -23,6 +23,7 @@ import { CONSENT_VERSION, consentText } from "./consent";
 import { EXCLUSION_NOTE, excludedMatches } from "./exclusions";
 import {
 	codeMail,
+	cancelledMail,
 	copyMail,
 	drainOutbox,
 	enqueue,
@@ -276,12 +277,12 @@ export async function verifyCheck(request: Request, env: SignEnv): Promise<Respo
 
 // ── signing alerts (to the alert recipients, docs/SIGNING_PLAN.md §6.4) ──
 
-async function alertStmts(env: SignEnv, settings: SignSettings, req: RequestRow, kind: "signed" | "ready" | "declined", subject: string, lines: string[], link?: { href: string; label: string }): Promise<D1PreparedStatement[]> {
+async function alertStmts(env: SignEnv, settings: SignSettings, req: RequestRow, kind: "signed" | "ready" | "declined", subject: string, lines: string[], link?: { href: string; label: string }, heading?: string): Promise<D1PreparedStatement[]> {
 	const a = await readAlertSettings(env as never).catch(() => null);
 	if (!a?.alerts.signing?.[kind]) return [];
 	// The sender already gets "ready" and "declined" notices.
 	const skip = kind === "signed" ? "" : req.sender_email.toLowerCase();
-	return a.alerts.to.filter((t) => t !== skip).map((t) => enqueue(env, settings, req.id, noticeMail(t, subject, lines, link), true));
+	return a.alerts.to.filter((t) => t !== skip).map((t) => enqueue(env, settings, req.id, noticeMail(t, { subject, heading, lines, link }), true));
 }
 
 // ── signer side ──────────────────────────────────────────────────────────────
@@ -437,7 +438,7 @@ async function signerRoute(request: Request, env: SignEnv, token: string, action
 			await appendAudit(env, req.id, actor, "otp.failed", { triesLeft: Math.max(0, OTP_TRIES - claim.otp_attempts) }, ctx);
 			if (locked) {
 				await appendAudit(env, req.id, actor, "signer.locked", {}, ctx, [
-					enqueue(env, settings, req.id, noticeMail(req.sender_email, `A signer's link for ${req.title} is locked`, [`${signer.name} (${signer.email}) entered too many wrong codes, so their link is locked.`, "If this was them, void the request and send it again."]), true),
+					enqueue(env, settings, req.id, noticeMail(req.sender_email, { subject: `A signer's link is locked: “${req.title}”`, heading: "A signer's link is locked", lines: [`${signer.name} (${signer.email}) entered too many wrong codes on “${req.title}”, so their link is locked.`, "If this was them, cancel the request and send it again."] }), true),
 				]);
 				return err("This link is now locked after too many wrong codes. The sender has been told.", 423);
 			}
@@ -494,7 +495,7 @@ async function signerRoute(request: Request, env: SignEnv, token: string, action
 		const asked = await env.DB.prepare("SELECT COUNT(*) AS n FROM sign_audit WHERE request_id = ? AND actor = ? AND type = 'paper.requested'").bind(req.id, actor).first<{ n: number }>();
 		if ((asked?.n ?? 0) > 0) return json({ asked: true, already: true });
 		await appendAudit(env, req.id, actor, "paper.requested", {}, ctx, [
-			enqueue(env, settings, req.id, { ...noticeMail(req.sender_email, `${signer.name} asked for paper: ${req.title}`, [`${signer.name} (${signer.email}) asked for a paper copy of "${req.title}", or to sign it on paper, instead of signing electronically.`, "Reply to them to arrange it. Their link stays open in case they change their mind."]), replyTo: signer.email }, true),
+			enqueue(env, settings, req.id, { ...noticeMail(req.sender_email, { subject: `${signer.name} asked for paper: “${req.title}”`, heading: "A signer asked for paper", lines: [`${signer.name} (${signer.email}) asked to sign “${req.title}” on paper, or for a paper copy, instead of signing electronically.`, "Reply to this email to arrange it with them. Their link stays open in case they change their mind."] }), replyTo: signer.email }, true),
 		]);
 		return json({ asked: true });
 	}
@@ -509,9 +510,9 @@ async function signerRoute(request: Request, env: SignEnv, token: string, action
 		await appendAudit(env, req.id, actor, "signer.declined", { reason }, ctx, [
 			env.DB.prepare("UPDATE signers SET status = 'declined', decline_reason = ? WHERE id = ? AND status NOT IN ('signed','declined')").bind(reason, signer.id),
 			env.DB.prepare("UPDATE sign_requests SET status = 'declined' WHERE id = ? AND status = 'sent'").bind(req.id),
-			enqueue(env, settings, req.id, noticeMail(req.sender_email, `${signer.name} declined to sign ${req.title}`, [`${signer.name} (${signer.email}) declined to sign "${req.title}".`, reason ? `Their reason: "${reason}"` : "They gave no reason.", "The request is closed. You can send a new one."]), true),
-			...others.map((o) => enqueue(env, settings, req.id, noticeMail(o.email, `Cancelled: ${req.title}`, [`Hi ${o.name},`, `"${req.title}" from ${req.sender_name} won't be completed: another signer declined. You don't need to do anything.`]))),
-			...(await alertStmts(env, settings, req, "declined", `Declined: ${req.title}`, [`${signer.name} (${signer.email}) declined to sign "${req.title}".`, reason ? `Reason: "${reason}"` : "No reason given."])),
+			enqueue(env, settings, req.id, { ...noticeMail(req.sender_email, { subject: `${signer.name} declined to sign “${req.title}”`, heading: "A signer declined", lines: [`${signer.name} (${signer.email}) declined to sign “${req.title}”.`, reason ? `Their reason: “${reason}”` : "They gave no reason.", "The request is now closed, and the other signers have been told. You can send a new one."] }), replyTo: signer.email }, true),
+			...others.map((o) => enqueue(env, settings, req.id, cancelledMail(o.email, { name: o.name, title: req.title, senderName: req.sender_name, declined: true, replyTo: req.sender_email }))),
+			...(await alertStmts(env, settings, req, "declined", `Declined: “${req.title}”`, [`${signer.name} (${signer.email}) declined to sign “${req.title}”.`, reason ? `Their reason: “${reason}”` : "They gave no reason."], undefined, "A signer declined")),
 		]);
 		return json({ declined: true });
 	}
@@ -592,7 +593,7 @@ async function signerRoute(request: Request, env: SignEnv, token: string, action
 		const link = (t: string) => `${publicBase(request, settings)}/s/${t}`;
 		const stmts: D1PreparedStatement[] = [
 			...valueStmts,
-			enqueue(env, settings, req.id, receiptMail(signer.email, { title: req.title, senderName: req.sender_name, senderEmail: req.sender_email, signerName: signer.name, signedAt: iso.replace("T", " ").slice(0, 16), originalSha256: req.original_sha256, signatureSha256: sigHash, values: filled, requestId: req.id }), !!signer.is_sender),
+			enqueue(env, settings, req.id, receiptMail(signer.email, { title: req.title, senderName: req.sender_name, senderEmail: req.sender_email, signerName: signer.name, signedAt: iso, originalSha256: req.original_sha256, signatureSha256: sigHash, values: filled, requestId: req.id }), !!signer.is_sender),
 		];
 		let nextToken: string | null = null;
 		if (next) {
@@ -606,17 +607,20 @@ async function signerRoute(request: Request, env: SignEnv, token: string, action
 					env,
 					settings,
 					req.id,
-					noticeMail(req.sender_email, `Everyone has signed ${req.title}`, [`Everyone has signed "${req.title}".`, "Open your dashboard to finish it (about a second), or run `docslink sign finish`. The signers get their copies once it's finished."], {
-						href: `${publicBase(request, settings)}/dashboard?tab=sign`,
-						label: "Open the dashboard",
+					noticeMail(req.sender_email, {
+						subject: `Everyone has signed “${req.title}”`,
+						heading: "Ready to finish",
+						lines: [`Everyone has signed “${req.title}”. Finish it so the signers get their signed copies.`],
+						link: { href: `${publicBase(request, settings)}/dashboard?tab=sign`, label: "Finish in the dashboard" },
+						tip: "It takes about a second. Or run: docslink sign finish",
 					}),
 					true,
 				),
 			);
 		}
 		const dash = { href: `${publicBase(request, settings)}/dashboard?tab=sign&id=${req.id}`, label: "Open in the dashboard" };
-		stmts.push(...(await alertStmts(env, settings, req, "signed", `${signer.name} signed ${req.title}`, [`${signer.name} (${signer.email}) signed "${req.title}".`, last ? "Everyone has signed now." : `${remaining.length} still to sign.`], dash)));
-		if (last) stmts.push(...(await alertStmts(env, settings, req, "ready", `Ready to finish: ${req.title}`, [`Everyone has signed "${req.title}". Open the dashboard to finish it, or run \`docslink sign finish\`.`], dash)));
+		stmts.push(...(await alertStmts(env, settings, req, "signed", `${signer.name} signed “${req.title}”`, [`${signer.name} (${signer.email}) signed “${req.title}”.`, last ? "Everyone has signed now." : `${remaining.length} still to sign.`], dash, "Someone signed")));
+		if (last) stmts.push(...(await alertStmts(env, settings, req, "ready", `Ready to finish: “${req.title}”`, [`Everyone has signed “${req.title}”. It can be finished now, so the signers get their copies.`], dash, "Ready to finish")));
 		await appendEvents(
 			env,
 			req.id,
@@ -1088,11 +1092,10 @@ async function complete(request: Request, env: SignEnv, req: RequestRow): Promis
 		{ filename: "certificate.pdf", key: certKey, contentType: "application/pdf" },
 		{ filename: "evidence.json", key: evidenceKey, contentType: "application/json" },
 	];
-	const verifyNote = "To check it yourself: npx docslink sign verify <signed.pdf> --evidence evidence.json";
 	const recipients = [...signers.map((s) => ({ name: s.name, email: s.email, sender: !!s.is_sender }))];
 	if (!recipients.some((r) => r.email === req.sender_email)) recipients.push({ name: req.sender_name, email: req.sender_email, sender: true });
 	const copies: D1PreparedStatement[] = [];
-	for (const r of recipients) copies.push(enqueue(env, settings, req.id, copyMail(r.email, r.name, req.title, req.sender_name, attach(), verifyNote, pdfLink), r.sender));
+	for (const r of recipients) copies.push(enqueue(env, settings, req.id, copyMail(r.email, { name: r.name, title: req.title, senderName: req.sender_name, pdfLink, attachments: attach(), replyTo: r.sender ? undefined : req.sender_email }), r.sender));
 	// Claim the finish on its own, guarded on the exact prepared file, before
 	// any copy is queued or event written: only one complete ever goes on.
 	const claimed = await env.DB.prepare(
@@ -1140,7 +1143,7 @@ async function voidRequest(request: Request, env: SignEnv, req: RequestRow): Pro
 	const told = (await getSigners(env, req.id)).filter((s) => s.status !== "waiting" && !s.is_sender);
 	await appendAudit(env, req.id, "sender", "request.voided", { reason }, ctxOf(request), [
 		env.DB.prepare("UPDATE sign_requests SET status = 'voided' WHERE id = ? AND status IN ('sent','ready_to_finish')").bind(req.id),
-		...told.map((s) => enqueue(env, settings, req.id, noticeMail(s.email, `Cancelled: ${req.title}`, [`Hi ${s.name},`, `${req.sender_name} cancelled "${req.title}". You don't need to do anything.`, ...(reason ? [`Their note: "${reason}"`] : [])]))),
+		...told.map((s) => enqueue(env, settings, req.id, cancelledMail(s.email, { name: s.name, title: req.title, senderName: req.sender_name, reason: reason || undefined, replyTo: req.sender_email }))),
 	]);
 	return json({ voided: true });
 }
@@ -1248,7 +1251,7 @@ async function purgeReminder(env: SignEnv, settings: SignSettings): Promise<numb
 	const plan = await purgePlan(env, settings);
 	if (!plan.whole.length && !plan.working.length) return 0;
 	await env.DOCS.put("config/sign-purge-reminded", nowIso());
-	await enqueue(env, settings, "system", noticeMail(settings.senderEmail, "Signing: requests past their keeping time", [`${plan.whole.length} signing request(s) are past their keeping time, and ${plan.working.length} finished request(s) still have working files.`, "Nothing is deleted on its own. Review and delete them with: docslink sign purge (then --yes)."]), true).run();
+	await enqueue(env, settings, "system", noticeMail(settings.senderEmail, { subject: "Signing requests past their keeping time", heading: "Requests past their keeping time", lines: [`${plan.whole.length} signing request(s) are past their keeping time, and ${plan.working.length} finished request(s) still have working files.`, "Nothing is deleted on its own."], tip: "Review and delete them with: docslink sign purge (then again with --yes)" }), true).run();
 	return 1;
 }
 
@@ -1265,7 +1268,7 @@ export async function signingRun(env: SignEnv, base?: string): Promise<Record<st
 		for (const r of expiring)
 			await appendAudit(env, r.id, "system", "request.expired", {}, {}, [
 				env.DB.prepare("UPDATE sign_requests SET status = 'expired' WHERE id = ? AND status = 'sent'").bind(r.id),
-				enqueue(env, settings, r.id, noticeMail(r.sender_email, `Expired: ${r.title}`, [`"${r.title}" expired before everyone signed.`, "You can send it again as a new request."]), true),
+				enqueue(env, settings, r.id, noticeMail(r.sender_email, { subject: `Expired: “${r.title}”`, heading: "A request expired", lines: [`“${r.title}” expired before everyone signed.`, "You can send it again as a new request."] }), true),
 			]);
 		out.expired = expiring.length;
 		// 2. Automatic reminders.
@@ -1294,7 +1297,7 @@ export async function signingRun(env: SignEnv, base?: string): Promise<Record<st
 		for (const r of waiting)
 			await appendAudit(env, r.id, "system", "finish.reminded", {}, {}, [
 				env.DB.prepare("UPDATE sign_requests SET finish_reminders = finish_reminders + 1, finish_reminded_at = ? WHERE id = ?").bind(iso, r.id),
-				enqueue(env, settings, r.id, noticeMail(r.sender_email, `Still to finish: ${r.title}`, [`Everyone signed "${r.title}", but it hasn't been finished yet, so the signers haven't got their copies.`, "Open your dashboard, or run `docslink sign finish`. It takes about a second."], publicUrl ? { href: `${publicUrl}/dashboard?tab=sign`, label: "Open the dashboard" } : undefined), true),
+				enqueue(env, settings, r.id, noticeMail(r.sender_email, { subject: `Still to finish: “${r.title}”`, heading: "Waiting for you to finish", lines: [`Everyone signed “${r.title}”, but it hasn't been finished yet, so the signers haven't got their copies.`], link: publicUrl ? { href: `${publicUrl}/dashboard?tab=sign`, label: "Finish in the dashboard" } : undefined, tip: "It takes about a second. Or run: docslink sign finish" }), true),
 			]);
 		out.finishReminders = waiting.length;
 		out.purgeReminders = await purgeReminder(env, settings).catch(() => 0);

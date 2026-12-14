@@ -13,6 +13,7 @@
 
 import { EmailMessage } from "cloudflare:email";
 import { type SmtpEnv, SmtpConnection, addressOf, buildMime, smtpMissing } from "./mail";
+import { type EmailLook, readEmailLook, renderVisit } from "./templates";
 
 export interface AlertEnv extends SmtpEnv {
 	DOCS: R2Bucket;
@@ -142,6 +143,28 @@ export function emailStatus(env: AlertEnv, s: Settings): { ready: boolean; reaso
 
 // ── sending ──────────────────────────────────────────────────────────────────
 
+/** Several different emails to one address over one connection (email preview --send). */
+export async function sendMany(env: AlertEnv, s: Settings, to: string, mails: { subject: string; text: string; html: string }[]): Promise<string[]> {
+	const status = emailStatus(env, s);
+	if (!status.ready) throw new Error(status.reason);
+	const failures: string[] = [];
+	const smtp = new SmtpConnection(env);
+	try {
+		for (const m of mails) {
+			try {
+				const msg = { from: s.email.from, to, ...m };
+				if (s.email.provider === "cloudflare") await env.EMAIL!.send(new EmailMessage(addressOf(s.email.from), to, buildMime(msg)));
+				else await smtp.send(msg);
+			} catch (err) {
+				failures.push(`${m.subject}: ${String((err as Error).message ?? err)}`);
+			}
+		}
+	} finally {
+		await smtp.close();
+	}
+	return failures;
+}
+
 export async function sendEmail(
 	env: AlertEnv,
 	s: Settings,
@@ -197,75 +220,9 @@ export interface AlertVisit {
 	device: string | null;
 }
 
-const esc = (s: unknown) =>
-	String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
-const dur = (s: number) => {
-	s = Math.round(s || 0);
-	const m = Math.floor(s / 60);
-	return m ? `${m}m ${s % 60}s` : `${s}s`;
-};
-
-export function visitEmail(v: AlertVisit, opened: boolean, publicUrl: string | undefined, siteName: string) {
-	const who = v.recipient || "Someone";
-	const what = v.title || v.slug;
-	const where = [v.city, v.region, v.country].filter(Boolean).join(", ") || "unknown place";
-	const video = v.kind === "video";
-	const unit = video ? "of the video" : "pages";
-	const progress = v.total_pages
-		? video
-			? `${v.pages_seen * 10}% of the video`
-			: `${v.pages_seen}/${v.total_pages} pages`
-		: `${v.pages_seen} ${unit}`;
-	const subject = opened
-		? `${who} opened “${what}”`
-		: `${who} read “${what}”: ${dur(v.active_seconds)}, ${progress}${v.completed ? ", to the end" : ""}`;
-	const detailUrl = publicUrl ? `${publicUrl}/dashboard?slug=${encodeURIComponent(v.slug)}` : null;
-	const pageRows = Object.entries(v.pages)
-		.map(([p, s]) => [Number(p), s] as const)
-		.sort((a, b) => a[0] - b[0]);
-	const max = Math.max(1, ...pageRows.map(([, s]) => s));
-	const lines = [
-		opened ? `${who} just opened “${what}”.` : `${who} looked at “${what}”.`,
-		"",
-		`Time: ${dur(v.active_seconds)}`,
-		`Got through: ${progress}${v.completed ? " (reached the end)" : ""}`,
-		...(v.path.length ? [`Path: ${v.path.join(" → ")}`] : []),
-		...(v.downloads ? [`Downloaded: yes`] : []),
-		`Where: ${where} · ${v.device ?? "unknown device"}`,
-		...(pageRows.length ? ["", `Time per ${video ? "tenth" : "page"}:`, ...pageRows.map(([p, s]) => `  ${p}: ${dur(s)}`)] : []),
-		...(detailUrl ? ["", `Details: ${detailUrl}`] : []),
-		"",
-		`Location is approximate. Sent by docslink${publicUrl ? ` (${publicUrl.replace(/^https?:\/\//, "")})` : ""}.`,
-	];
-	const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f4f0;font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;color:#272727">
-<div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e6e3de;border-radius:12px;padding:24px">
-<p style="margin:0 0 4px;color:#7e7c79;font-size:12px">${esc(publicUrl ? publicUrl.replace(/^https?:\/\//, "") : siteName)}</p>
-<h1 style="margin:0 0 16px;font-size:18px;font-weight:600">${esc(opened ? `${who} opened “${what}”` : `${who} looked at “${what}”`)}</h1>
-<table style="border-collapse:collapse;width:100%;margin-bottom:16px">
-${[
-	["Time", dur(v.active_seconds)],
-	["Got through", `${progress}${v.completed ? " · reached the end" : ""}`],
-	...(v.path.length ? [["Path", v.path.join(" → ")]] : []),
-	...(v.downloads ? [["Downloaded", "Yes"]] : []),
-	["Where", `${where} · ${v.device ?? "unknown device"}`],
-]
-	.map(([k, val]) => `<tr><td style="padding:4px 12px 4px 0;color:#7e7c79;white-space:nowrap">${esc(k)}</td><td style="padding:4px 0">${esc(val)}</td></tr>`)
-	.join("")}
-</table>
-${
-	pageRows.length
-		? `<p style="margin:0 0 6px;color:#7e7c79">Time per ${video ? "tenth of the video" : "page"}</p><table style="border-collapse:collapse;width:100%">${pageRows
-				.map(
-					([p, s]) =>
-						`<tr><td style="padding:2px 10px 2px 0;width:28px;color:#7e7c79;text-align:right">${p}</td><td style="padding:2px 0"><span style="display:inline-block;height:8px;border-radius:4px;background:#d9c3ab;width:${Math.max(4, Math.round((s / max) * 260))}px;vertical-align:middle"></span> <span style="color:#515151">${dur(s)}</span></td></tr>`,
-				)
-				.join("")}</table>`
-			: ""
-}
-${detailUrl ? `<p style="margin:20px 0 0"><a href="${esc(detailUrl)}" style="color:#272727">Open in the dashboard</a></p>` : ""}
-<p style="margin:20px 0 0;color:#a3a09b;font-size:12px">Location is approximate. Times are active viewing time.</p>
-</div></body></html>`;
-	return { subject, text: lines.join("\n"), html };
+/** The alert email for one visit (src/templates.ts). */
+export function visitEmail(v: AlertVisit, opened: boolean, publicUrl: string | undefined, look: EmailLook) {
+	return renderVisit(look, v, opened, publicUrl);
 }
 
 const STATE_KEY = "config/alerts-state.json";
@@ -291,6 +248,7 @@ export async function runAlerts(
 		.first<{ ts: string }>()
 		.catch(() => null);
 	const idleMs = s.alerts.idleMinutes * 60_000;
+	let look: EmailLook | undefined;
 	// After a failed send, keep looking until it goes out (within the look-back).
 	if (!latest || (state.lastEvent === latest.ts && s.alerts.on === "opened" && !state.failed))
 		return { sent: 0, skipped: "no new views", errors: [] };
@@ -319,7 +277,8 @@ export async function runAlerts(
 				.bind(v.visit, s.alerts.on, new Date(now).toISOString())
 				.run();
 			if (!claim.meta.changes) continue;
-			const mail = visitEmail(v, s.alerts.on === "opened", s.publicUrl, env.SITE_NAME || "docslink");
+			look ??= await readEmailLook(env);
+			const mail = visitEmail(v, s.alerts.on === "opened", s.publicUrl, look);
 			try {
 				// Some addresses failing still counts as sent: retrying would email the
 				// others again. Those failures are reported (alerts run / logs).

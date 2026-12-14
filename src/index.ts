@@ -15,6 +15,9 @@
 //   PUT    /api/links/<slug>     create or replace a link (body = manifest JSON)
 //   DELETE /api/links/<slug>     turn a link off (its file stays)
 //   GET/PUT /api/settings        email alerts: who gets them, when, how they're sent
+//   GET/PUT /api/email/look      how emails look: brand, signer emails' texts, HTML wrapper
+//   GET    /api/email/preview    every email with sample details, in the current look
+//   POST   /api/email/preview    {to} sends them all there, marked [Preview]
 //   POST   /api/alerts/test      send a test email; POST /api/alerts/run runs a check now
 //   GET    /dashboard#token=…    links, views, sharing and alerts as a page; the token
 //                                stays in the URL fragment, never sent to servers
@@ -25,6 +28,7 @@
 // batch of events and no reads.
 
 import { smtpSummary } from "./mail";
+import { DEFAULT_LOOK, DEFAULT_TEXTS, PLACEHOLDERS, previewAll, readEmailLook, renderAlertTest, writeEmailLook } from "./templates";
 import {
 	type AlertVisit,
 	emailStatus,
@@ -32,6 +36,7 @@ import {
 	runAlerts,
 	sendEmail,
 	writeSettings,
+	sendMany,
 } from "./alerts";
 import { handleOwner, handleSigner, signerSessionForSlug, signingRun, verifyCheck } from "./sign/routes";
 
@@ -911,6 +916,39 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 	}
 	if (path === "/api/links" && method === "GET") return json(await listLinks(env));
 
+	// How emails look (src/templates.ts): brand, each signer email's subject and
+	// opening line, or a whole HTML wrapper; and a preview of every email.
+	if (path === "/api/email/look" && method === "GET")
+		return json({ ...(await readEmailLook(env)), defaults: { brand: DEFAULT_LOOK.brand, texts: DEFAULT_TEXTS }, placeholders: PLACEHOLDERS });
+	if (path === "/api/email/look" && method === "PUT") {
+		const body = await request.json().catch(() => null);
+		if (!body || typeof body !== "object") return json({ error: "Body must be JSON" }, 400);
+		const saved = await writeEmailLook(env, body);
+		if (typeof saved === "string") return json({ error: saved }, 400);
+		return json(saved);
+	}
+	if (path === "/api/email/preview" && method === "GET") {
+		const settings = await readSettings(env);
+		const look = await readEmailLook(env);
+		return json({ emails: previewAll(look, settings.publicUrl || url.origin).map((e) => ({ name: e.name, to: e.to, ...e.rendered })) });
+	}
+
+	if (path === "/api/email/preview" && method === "POST") {
+		// Sends every sample email to one address, so the owner sees them in a real inbox.
+		const body = (await request.json().catch(() => ({}))) as { to?: string };
+		const settings = await readSettings(env);
+		const to = String(body.to || settings.alerts.to[0] || "").trim();
+		if (!/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(to)) return json({ error: "Give an address to send the preview to." }, 400);
+		const look = await readEmailLook(env);
+		const mails = previewAll(look, settings.publicUrl || url.origin).map((e) => ({ ...e.rendered, subject: `[Preview] ${e.rendered.subject}` }));
+		try {
+			const failed = await sendMany(env, settings, to, mails);
+			return json({ sent: mails.length - failed.length, to, failed });
+		} catch (err) {
+			return json({ error: String((err as Error).message ?? err) }, 400);
+		}
+	}
+
 	if (path === "/api/settings" && method === "GET") {
 		const settings = await readSettings(env);
 		return json({ ...settings, emailStatus: emailStatus(env, settings), cloudflareEmailBinding: !!env.EMAIL, smtp: smtpSummary(env) });
@@ -937,9 +975,7 @@ async function api(request: Request, env: Env, url: URL): Promise<Response> {
 				env,
 				settings,
 				to,
-				"docslink test email",
-				`This is a test from ${env.SITE_NAME || "docslink"} at ${url.origin}. Alerts will look like this when someone reads a link.`,
-				`<p style="font:14px -apple-system,sans-serif">This is a test from <b>${escapeHtml(env.SITE_NAME || "docslink")}</b> at ${escapeHtml(url.origin)}.<br>Alerts arrive like this when someone reads one of your links.</p>`,
+				...((r) => [r.subject, r.text, r.html] as const)(renderAlertTest(await readEmailLook(env), env.SITE_NAME || "docslink", url.origin)),
 			);
 			return json({ sent: true, to: to.filter((t) => !failures.some((f) => f.startsWith(`${t}:`))), failed: failures });
 		} catch (err) {

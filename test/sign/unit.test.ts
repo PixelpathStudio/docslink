@@ -12,7 +12,8 @@ import { ipv6Prefix64, signingIdentity } from "../../src/sign/routes";
 import { parseTimestampResponse, timestampRequest } from "../../src/sign/tsa";
 import { certificatePdf } from "../../src/sign/certificate";
 import { consentText, CONSENT_VERSION } from "../../src/sign/consent";
-import { DEFAULT_SIGN_SETTINGS, fitsBudget, inviteMail } from "../../src/sign/email";
+import { DEFAULT_SIGN_SETTINGS, fitsBudget, inviteMail, renderMail } from "../../src/sign/email";
+import { DEFAULT_LOOK, previewAll, readEmailLook, renderCode, renderInvite, writeEmailLook } from "../../src/templates";
 import { buildMime, bytesToB64 } from "../../src/mail";
 import { excludedMatches } from "../../src/sign/exclusions";
 import { SIGN_SCHEMA } from "../../src/sign/schema";
@@ -50,8 +51,47 @@ async function main() {
 	const s = { ...DEFAULT_SIGN_SETTINGS, dailyEmailBudget: 95, codeReserve: 30 };
 	ok(fitsBudget(s, { code: 0, other: 64 }, "other") && !fitsBudget(s, { code: 0, other: 65 }, "other"), "invites stop at 65 of 95");
 	ok(fitsBudget(s, { code: 29, other: 65 }, "code") && !fitsBudget(s, { code: 30, other: 65 }, "code"), "codes may use the rest up to 95");
-	const m = inviteMail("a@x.com", { senderName: "Jo <script>", senderEmail: "jo@x.com", title: "NDA & co", link: "https://d/s/t", expiresAt: "2026-12-31T00:00:00Z", signerName: "A" });
-	ok(!m.html.includes("<script>") && m.html.includes("NDA &amp; co") && m.text.includes("https://d/s/t"), "invite escapes HTML and carries the link");
+	const m = renderMail(inviteMail("a@x.com", { senderName: "Jo <script>", senderEmail: "jo@x.com", title: "NDA & co", message: "<img src=x onerror=1>", link: "https://d/s/t", expiresAt: "2026-12-31T00:00:00Z", signerName: "A" }), DEFAULT_LOOK);
+	ok(!m.html.includes("<script>") && !m.html.includes("<img src=x") && m.html.includes("NDA &amp; co") && m.text.includes("https://d/s/t"), "invite escapes HTML and carries the link");
+
+	// Email templates: every email, then the owner's changes.
+	const all = previewAll(DEFAULT_LOOK, "https://docs.example.com");
+	ok(all.length >= 10, `preview covers every email (${all.length})`);
+	for (const e of all) {
+		const r = e.rendered;
+		const bad = [/undefined|null|NaN|\[object/.test(r.text + r.html) && "undefined/null in output", !/<meta charset="utf-8">/.test(r.html) && "no charset", /[\r\n]/.test(r.subject) && "subject has a line break", r.text.length < 40 && "short text", /`/.test(r.text) && "backtick"].filter(Boolean);
+		ok(!bad.length, `email "${e.name}": ${bad.join(", ") || "renders cleanly (HTML and text)"}`);
+	}
+	const inv = all.find((e) => e.name === "invite")!.rendered;
+	ok(/Review and sign: https:\/\/docs\.example\.com\/s\/example/.test(inv.text) && /Sign by/.test(inv.text) && /only for you/.test(inv.text), "invite: link, deadline and the only-for-you note, in text too");
+	ok(/^482913 is your code/.test(all.find((e) => e.name === "otp")!.rendered.subject), "code email: the code starts the subject (shows in the inbox)");
+	const rec = all.find((e) => e.name === "receipt")!.rendered;
+	ok(rec.text.indexOf("What happens next") < rec.text.indexOf("fingerprint"), "receipt: next steps before the fingerprints");
+	const big = all.find((e) => e.name === "copy (large PDF)")!.rendered;
+	ok(/Download the signed PDF/.test(big.html) && !/\(signed\)\.pdf/.test(big.text) && /certificate\.pdf/.test(big.text), "large copy: download button, certificate still listed, PDF not listed as attached");
+
+	const store = new Map<string, string>();
+	const fakeEnv = { DOCS: { get: async (k: string) => (store.has(k) ? { json: async () => JSON.parse(store.get(k)!) } : null), put: async (k: string, v: string) => void store.set(k, v) } } as any;
+	ok(typeof (await writeEmailLook(fakeEnv, { brand: { color: "blue" } })) === "string", "look: a colour must be hex");
+	ok(typeof (await writeEmailLook(fakeEnv, { brand: { logoUrl: "http://x.com/a.png" } })) === "string", "look: logo must be https");
+	ok(typeof (await writeEmailLook(fakeEnv, { texts: { invite: { subject: "Sign {{nope}}" } } })) === "string", "look: unknown {{placeholder}} refused");
+	ok(typeof (await writeEmailLook(fakeEnv, { texts: { otp: { subject: "Your code" } } })) === "string", "look: the code email's subject must keep {{code}}");
+	ok(typeof (await writeEmailLook(fakeEnv, { texts: { invite: { intro: "<b>hi</b>" } } })) === "string", "look: texts are plain text");
+	ok(typeof (await writeEmailLook(fakeEnv, { layoutHtml: "<html>no slot</html>" })) === "string", "look: a layout must keep {{content}}");
+	ok(typeof (await writeEmailLook(fakeEnv, { texts: { refund: { subject: "x" } } })) === "string", "look: unknown email name refused");
+	const saved = await writeEmailLook(fakeEnv, { brand: { name: "Acme", color: "#1D4ED8", footer: "Acme Inc · 1 Main St" }, texts: { invite: { subject: "Action needed: {{title}} from {{senderName}}", intro: "Hello {{firstName}}, {{senderName}} needs your signature." }, otp: { subject: "{{code}} · Acme signing code" } } });
+	ok(typeof saved !== "string" && saved.brand.color === "#1d4ed8", "look: brand and texts saved");
+	const look = await readEmailLook(fakeEnv);
+	const inv2 = renderInvite(look, { senderName: "Jane Doe", senderEmail: "jane@acme.com", title: "MSA", link: "https://d/s/t", expiresAt: "2026-12-31T00:00:00Z", signerName: "Raj Patel" });
+	ok(inv2.subject === "Action needed: MSA from Jane Doe" && inv2.text.includes("Hello Raj, Jane Doe needs your signature.") && inv2.html.includes("#1d4ed8") && inv2.html.includes("Acme Inc · 1 Main St") && inv2.html.includes(">Acme<"), "look: custom subject, intro, colour, name and footer used");
+	ok(/Review and sign/.test(inv2.text) && /only for you/.test(inv2.text), "look: the fixed parts stay (button, only-for-you note)");
+	ok(renderCode(look, { code: "111222", title: "MSA", senderName: "Jane" }).subject === "111222 · Acme signing code", "look: custom code subject");
+	await writeEmailLook(fakeEnv, { layoutHtml: "<html><body><div class=w>{{content}}</div><p>{{footer}}</p></body></html>" });
+	const wrapped = renderInvite(await readEmailLook(fakeEnv), { senderName: "J", senderEmail: "j@a.co", title: "T", link: "https://d/s/t", expiresAt: "2026-12-31T00:00:00Z", signerName: "R" });
+	ok(wrapped.html.startsWith("<html><body><div class=w><h1") && wrapped.html.includes("Acme Inc · 1 Main St"), "look: own HTML wrapper used, content inside it");
+	await writeEmailLook(fakeEnv, { texts: { invite: null } });
+	ok(!(await readEmailLook(fakeEnv)).texts.invite, "look: one email back to built-in");
+	ok(JSON.stringify((await writeEmailLook(fakeEnv, { reset: true }) as any).brand) === JSON.stringify(DEFAULT_LOOK.brand), "look: reset");
 
 	// excluded document types
 	ok(excludedMatches("Sale Deed for Plot 4").join() === "sale deed,deed" || excludedMatches("Sale Deed for Plot 4").includes("sale deed"), "title: sale deed matched");

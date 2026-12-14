@@ -16,6 +16,22 @@
 
 import { EmailMessage } from "cloudflare:email";
 import { type Attachment, SmtpConnection, addressOf, buildMime, smtpSend } from "../mail";
+import {
+	type CancelledVars,
+	type CopyVars,
+	type EmailLook,
+	type InviteVars,
+	type NoticeVars,
+	type ReceiptVars,
+	type Rendered,
+	readEmailLook,
+	renderCancelled,
+	renderCode,
+	renderCopy,
+	renderInvite,
+	renderNotice,
+	renderReceipt,
+} from "../templates";
 import { type SignEnv, now, nowIso } from "./store";
 
 export interface SignSettings {
@@ -151,12 +167,24 @@ function countSent(env: SignEnv, kind: "code" | "other"): D1PreparedStatement {
 
 // ── sending ──────────────────────────────────────────────────────────────────
 
+/** What a queued email is: rendered (src/templates.ts) when it's sent, so the
+ * owner's current look applies. */
+export type Template =
+	| { name: "invite"; vars: InviteVars }
+	| { name: "otp"; vars: { code: string; title: string; senderName: string } }
+	| { name: "receipt"; vars: ReceiptVars }
+	| { name: "copy"; vars: CopyVars }
+	| { name: "cancelled"; vars: CancelledVars }
+	| { name: "notice"; vars: NoticeVars };
+
 export interface Mail {
 	kind: "invite" | "otp" | "reminder" | "receipt" | "copy" | "notice" | "cancelled";
 	to: string;
-	subject: string;
-	text: string;
-	html: string;
+	tpl?: Template;
+	/** Already rendered: emails queued by 0.5.0. */
+	subject?: string;
+	text?: string;
+	html?: string;
 	/** Files from the bucket, attached when the email is sent. */
 	attachments?: { filename: string; key: string; contentType: string }[];
 	replyTo?: string;
@@ -193,15 +221,35 @@ function fromHeader(s: SignSettings, name?: string): string {
 	return `${display} via docslink <${addr}>`;
 }
 
-export async function deliver(env: SignEnv, s: SignSettings, provider: Provider, m: Mail, smtp?: SmtpConnection): Promise<void> {
+export function render(m: Mail, look: EmailLook): Rendered {
+	const t = m.tpl;
+	if (!t) return { subject: m.subject ?? "", text: m.text ?? "", html: m.html ?? "" };
+	switch (t.name) {
+		case "invite":
+			return renderInvite(look, t.vars);
+		case "otp":
+			return renderCode(look, t.vars);
+		case "receipt":
+			return renderReceipt(look, t.vars);
+		case "copy":
+			return renderCopy(look, t.vars);
+		case "cancelled":
+			return renderCancelled(look, t.vars);
+		case "notice":
+			return renderNotice(look, t.vars);
+	}
+}
+
+export async function deliver(env: SignEnv, s: SignSettings, provider: Provider, m: Mail, smtp?: SmtpConnection, look?: EmailLook): Promise<void> {
 	if (provider !== "log" && !s.from) throw new Error("No signing sender address is set. Run `docslink sign setup`.");
+	const r = render(m, look ?? (await readEmailLook(env)));
 	const out = {
 		from: fromHeader(s, m.fromName),
 		to: m.to,
 		replyTo: m.replyTo,
-		subject: m.subject,
-		text: m.text,
-		html: m.html,
+		subject: r.subject,
+		text: r.text,
+		html: r.html,
 		attachments: await loadAttachments(env, m),
 	};
 	if (provider === "log") {
@@ -209,7 +257,7 @@ export async function deliver(env: SignEnv, s: SignSettings, provider: Provider,
 		const raw = buildMime(out);
 		const key = `test/outbox/${nowIso()}-${m.kind}-${m.to.replace(/[^a-z0-9@.-]/gi, "_")}-${crypto.randomUUID().slice(0, 6)}.json`;
 		const files = await Promise.all(out.attachments.map(async (a) => ({ filename: a.filename, size: a.data.length, sha256: [...new Uint8Array(await crypto.subtle.digest("SHA-256", a.data))].map((b) => b.toString(16).padStart(2, "0")).join("") })));
-		await env.DOCS.put(key, JSON.stringify({ ...m, provider, from: out.from, files, rawSize: raw.length, raw: raw.length < 200_000 ? raw : undefined }));
+		await env.DOCS.put(key, JSON.stringify({ ...m, ...r, provider, from: out.from, files, rawSize: raw.length, raw: raw.length < 200_000 ? raw : undefined }));
 		return;
 	}
 	if (provider === "cloudflare") {
@@ -257,6 +305,7 @@ export async function drainOutbox(env: SignEnv, limit = CRON_EMAIL_BUDGET): Prom
 	let deferred = 0;
 	// One mail-server connection for the whole run (connecting is most of the CPU).
 	const smtp = new SmtpConnection(env);
+	const look = results.length ? await readEmailLook(env) : undefined;
 	try {
 		for (const r of results) {
 			const m = JSON.parse(r.payload) as Mail;
@@ -266,7 +315,7 @@ export async function drainOutbox(env: SignEnv, limit = CRON_EMAIL_BUDGET): Prom
 				continue;
 			}
 			try {
-				await deliver(env, s, provider, m, smtp);
+				await deliver(env, s, provider, m, smtp, look);
 				await env.DB.batch([
 					env.DB.prepare("UPDATE sign_outbox SET sent_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?").bind(nowIso(), r.id),
 					...(provider === "smtp" ? [countSent(env, "other")] : []),
@@ -288,156 +337,36 @@ export async function drainOutbox(env: SignEnv, limit = CRON_EMAIL_BUDGET): Prom
 	return { sent, failed, deferred };
 }
 
-// ── templates ────────────────────────────────────────────────────────────────
+// ── emails (rendered by src/templates.ts when sent) ─────────────────────────
 
-const esc = (s: unknown) =>
-	String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
+type Made<K extends Mail["kind"]> = Omit<Mail, "kind"> & { kind: K };
 
-function layout(body: string, footer: string): string {
-	return `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f7f9;font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#111827"><div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:28px">${body}</div><p style="max-width:520px;margin:12px auto 0;color:#6b7280;font-size:12px">${footer}</p></body></html>`;
+export function inviteMail(to: string, d: InviteVars): Made<"invite" | "reminder"> {
+	return { kind: d.reminder ? "reminder" : "invite", to, tpl: { name: "invite", vars: d }, replyTo: d.senderEmail, fromName: d.senderName };
 }
 
-const button = (href: string, label: string) =>
-	`<p style="margin:24px 0"><a href="${esc(href)}" style="display:inline-block;background:#111827;color:#fff;text-decoration:none;padding:12px 20px;border-radius:8px;font-weight:600">${esc(label)}</a></p>`;
-
-// Formatted by hand: Intl's toLocaleDateString costs ~10 ms of CPU on a fresh
-// isolate (measured), a large share of the Free plan's 10 ms per request.
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const date = (iso: string) => {
-	const d = new Date(iso);
-	return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
-};
-
-export interface InviteData {
-	senderName: string;
-	senderEmail: string;
-	title: string;
-	message?: string | null;
-	link: string;
-	expiresAt: string;
-	signerName: string;
-	reminder?: boolean;
-	yourTurn?: boolean;
+export function codeMail(to: string, code: string, title: string, senderName: string): Made<"otp"> {
+	return { kind: "otp", to, tpl: { name: "otp", vars: { code, title, senderName } }, fromName: senderName };
 }
 
-export function inviteMail(to: string, d: InviteData): Omit<Mail, "kind"> & { kind: "invite" | "reminder" } {
-	const lead = d.reminder
-		? `${esc(d.senderName)} is still waiting for your signature on <b>${esc(d.title)}</b>.`
-		: d.yourTurn
-			? `It's your turn to sign <b>${esc(d.title)}</b>, sent by ${esc(d.senderName)}.`
-			: `${esc(d.senderName)} sent you <b>${esc(d.title)}</b> to sign.`;
-	const subject = d.reminder ? `Reminder: please sign ${d.title}` : `${d.senderName} sent you ${d.title} to sign`;
-	const text = [
-		`Hi ${d.signerName},`,
-		"",
-		lead.replace(/<[^>]+>/g, ""),
-		...(d.message ? ["", `"${d.message}"`] : []),
-		"",
-		`Review and sign: ${d.link}`,
-		"",
-		`The link is just for you, and asks for a code sent to this address. It expires on ${date(d.expiresAt)}.`,
-		`Questions? Reply to this email to reach ${d.senderName} (${d.senderEmail}).`,
-	].join("\n");
-	const html = layout(
-		`<p>Hi ${esc(d.signerName)},</p><p>${lead}</p>${d.message ? `<blockquote style="margin:16px 0;padding:8px 14px;border-left:3px solid #e5e7eb;color:#374151">${esc(d.message)}</blockquote>` : ""}${button(d.link, "Review and sign")}<p style="color:#6b7280;font-size:13px">This link is just for you and asks for a code sent to this address. It expires on ${esc(date(d.expiresAt))}.</p>`,
-		`Questions? Reply to reach ${esc(d.senderName)} (${esc(d.senderEmail)}). Sent with docslink.`,
-	);
-	return { kind: d.reminder ? "reminder" : "invite", to, subject, text, html, replyTo: d.senderEmail, fromName: d.senderName };
+export function receiptMail(to: string, d: ReceiptVars): Made<"receipt"> {
+	return { kind: "receipt", to, tpl: { name: "receipt", vars: d }, replyTo: d.senderEmail, fromName: d.senderName };
 }
 
-export function codeMail(to: string, code: string, title: string, senderName: string): Omit<Mail, "kind"> & { kind: "otp" } {
-	return {
-		kind: "otp",
-		to,
-		subject: `${code} is your code to sign ${title}`,
-		text: `Your code to sign "${title}" is ${code}.\n\nIt works for 10 minutes. If you didn't ask for it, ignore this email; nobody can sign without the code.`,
-		html: layout(
-			`<p>Your code to sign <b>${esc(title)}</b>:</p><p style="font:700 32px/1 ui-monospace,Menlo,monospace;letter-spacing:6px;margin:20px 0">${esc(code)}</p><p style="color:#6b7280;font-size:13px">It works for 10 minutes. If you didn't ask for it, ignore this email; nobody can sign without the code.</p>`,
-			`Sent for ${esc(senderName)} with docslink.`,
-		),
-		fromName: senderName,
-	};
+export function copyMail(to: string, d: CopyVars & { attachments: Mail["attachments"]; replyTo?: string }): Made<"copy"> {
+	const { attachments, replyTo, ...vars } = d;
+	return { kind: "copy", to, tpl: { name: "copy", vars }, attachments, replyTo, fromName: d.senderName };
 }
 
-export interface ReceiptData {
-	title: string;
-	senderName: string;
-	senderEmail: string;
-	signerName: string;
-	signedAt: string;
-	originalSha256: string;
-	signatureSha256: string;
-	values: { label: string; value: string }[];
-	requestId: string;
+export function cancelledMail(to: string, d: CancelledVars & { replyTo?: string }): Made<"cancelled"> {
+	const { replyTo, ...vars } = d;
+	return { kind: "cancelled", to, tpl: { name: "cancelled", vars }, replyTo, fromName: d.senderName };
 }
 
-export function receiptMail(to: string, d: ReceiptData): Omit<Mail, "kind"> & { kind: "receipt" } {
-	const lines = d.values.map((v) => `  ${v.label}: ${v.value}`);
-	return {
-		kind: "receipt",
-		to,
-		subject: `Receipt: you signed ${d.title}`,
-		text: [
-			`Hi ${d.signerName},`,
-			"",
-			`You signed "${d.title}" for ${d.senderName} on ${d.signedAt} (UTC). Keep this email: it records what you signed.`,
-			"",
-			`Document (SHA-256 of the file you were shown): ${d.originalSha256}`,
-			`Your signature image (SHA-256): ${d.signatureSha256}`,
-			...(lines.length ? ["Your entries:", ...lines] : []),
-			`Request: ${d.requestId}`,
-			"",
-			`You'll get the final signed copy when everyone has signed and ${d.senderName} has finished the document.`,
-		].join("\n"),
-		html: layout(
-			`<p>Hi ${esc(d.signerName)},</p><p>You signed <b>${esc(d.title)}</b> for ${esc(d.senderName)} on ${esc(d.signedAt)} (UTC). Keep this email: it records what you signed.</p><table style="font-size:13px;color:#374151;border-collapse:collapse">${[
-				["Document (SHA-256)", d.originalSha256],
-				["Your signature image (SHA-256)", d.signatureSha256],
-				...d.values.map((v) => [v.label, v.value]),
-				["Request", d.requestId],
-			]
-				.map(([k, v]) => `<tr><td style="padding:3px 12px 3px 0;color:#6b7280;vertical-align:top">${esc(k)}</td><td style="padding:3px 0;word-break:break-all">${esc(v)}</td></tr>`)
-				.join("")}</table><p>You'll get the final signed copy when everyone has signed and ${esc(d.senderName)} has finished the document.</p>`,
-			`Questions? Reply to reach ${esc(d.senderName)} (${esc(d.senderEmail)}).`,
-		),
-		replyTo: d.senderEmail,
-		fromName: d.senderName,
-	};
+/** An email to the sender or the alert recipients. */
+export function noticeMail(to: string, d: NoticeVars): Made<"notice"> {
+	return { kind: "notice", to, tpl: { name: "notice", vars: d } };
 }
 
-export function copyMail(
-	to: string,
-	name: string,
-	title: string,
-	senderName: string,
-	attachments: Mail["attachments"],
-	verifyNote: string,
-	pdfLink?: { href: string; days: number },
-): Omit<Mail, "kind"> & { kind: "copy" } {
-	const what = pdfLink
-		? "Its certificate of completion and an evidence file are attached. The signed PDF is too large to attach: download it with the link below"
-		: "The signed PDF, its certificate of completion and an evidence file are attached.";
-	const later = pdfLink ? ` (it works for ${pdfLink.days} days; after that, open your signing link again to download it).` : "";
-	return {
-		kind: "copy",
-		to,
-		subject: `Signed: ${title}`,
-		text: `Hi ${name},\n\n"${title}" has been signed by everyone. ${what}${later}${pdfLink ? `\n\nSigned PDF: ${pdfLink.href}` : ""}\n\n${verifyNote}`,
-		html: layout(
-			`<p>Hi ${esc(name)},</p><p><b>${esc(title)}</b> has been signed by everyone. ${esc(what)}${esc(later)}</p>${pdfLink ? button(pdfLink.href, "Download the signed PDF") : ""}<p style="color:#6b7280;font-size:13px">${esc(verifyNote)}</p>`,
-			`Sent for ${esc(senderName)} with docslink.`,
-		),
-		attachments,
-		fromName: senderName,
-	};
-}
-
-export function noticeMail(to: string, subject: string, lines: string[], link?: { href: string; label: string }): Omit<Mail, "kind"> & { kind: "notice" } {
-	return {
-		kind: "notice",
-		to,
-		subject,
-		text: [...lines, ...(link ? ["", `${link.label}: ${link.href}`] : [])].join("\n"),
-		html: layout(`${lines.map((l) => `<p>${esc(l)}</p>`).join("")}${link ? button(link.href, link.label) : ""}`, "docslink signing"),
-	};
-}
+/** For tests and previews: the email as it would be sent with the built-in look. */
+export { render as renderMail };

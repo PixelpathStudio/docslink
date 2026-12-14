@@ -791,6 +791,8 @@ function askHidden(prompt) {
  *   docslink email --provider cloudflare --from alerts@acme.com   (Cloudflare Email Routing: free, domain on Cloudflare; alerts only)
  *   docslink email --provider none */
 async function cmdEmail(args) {
+	if (args._[0] === "preview") return cmdEmailPreview(args);
+	if (args._[0] === "look") return cmdEmailLook(args);
 	const provider = String(args.provider || (args["smtp-host"] ? "smtp" : ""));
 	if (!["smtp", "cloudflare", "none"].includes(provider))
 		fail("Usage: docslink email --smtp-host smtp.gmail.com --smtp-user you@gmail.com [--smtp-port 587] [--from \"You <you@gmail.com>\"]\n   or: docslink email --provider cloudflare|none --from alerts@yourdomain.com");
@@ -854,6 +856,98 @@ async function cmdEmail(args) {
 					: []),
 		].join("\n"),
 	);
+}
+
+/** Writes every email, with sample details and the current look, to a folder
+ * and opens it: `docslink email preview [--out dir] [--no-open]`; with
+ * --send [address], mails them all there instead. */
+async function cmdEmailPreview(args) {
+	const t = target(args);
+	if (args.send !== undefined) {
+		const to = args.send === true ? undefined : String(args.send);
+		const r = await call(t, "POST", "/api/email/preview", JSON.stringify({ to }), { "Content-Type": "application/json" });
+		return out(args, r, () => `Sent ${r.sent} preview emails to ${r.to} (subjects start with [Preview]).${r.failed.length ? `\nFailed: ${r.failed.join("; ")}` : ""}`);
+	}
+	const r = await call(t, "GET", "/api/email/preview");
+	const dir = resolve(args.out ? String(args.out) : join(CONFIG_DIR, "email-preview"));
+	mkdirSync(dir, { recursive: true });
+	const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+	const cards = [];
+	r.emails.forEach((e, i) => {
+		const file = `${String(i + 1).padStart(2, "0")}-${e.name.replace(/[^a-z0-9]+/gi, "-").replace(/-$/, "")}`;
+		writeFileSync(join(dir, `${file}.html`), e.html);
+		writeFileSync(join(dir, `${file}.txt`), `Subject: ${e.subject}\n\n${e.text}`);
+		cards.push(
+			`<section><p class="meta">${i + 1}. <b>${esc(e.name)}</b> · to ${esc(e.to === "you" ? "you (the sender) or your alert addresses" : "each signer")}</p><p class="subj">${esc(e.subject)}</p><iframe src="${file}.html" loading="lazy"></iframe><p class="meta"><a href="${file}.txt">Plain-text version</a></p></section>`,
+		);
+	});
+	writeFileSync(
+		join(dir, "index.html"),
+		`<!doctype html><meta charset="utf-8"><title>docslink emails</title><style>body{margin:0;padding:32px;font:14px/1.5 -apple-system,sans-serif;background:#e4e4e7;color:#18181b}h1{font-size:20px;margin:0 0 4px}section{background:#fff;border-radius:12px;padding:16px;margin:0 0 24px;max-width:680px}.meta{margin:0 0 4px;color:#52525b}.subj{margin:0 0 12px;font-weight:600}iframe{width:100%;height:620px;border:1px solid #e4e4e7;border-radius:8px}</style><h1>Every email docslink sends</h1><p class="meta">Sample details, your current look. Change it with <code>docslink email look</code>, then run <code>docslink email preview</code> again.</p>${cards.join("")}`,
+	);
+	if (args.open !== false && !args.json) {
+		const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
+		spawn(opener, [join(dir, "index.html")], { stdio: "ignore", detached: true, shell: process.platform === "win32" }).unref();
+	}
+	out(args, { dir, emails: r.emails.map((e) => ({ name: e.name, to: e.to, subject: e.subject })) }, () =>
+		[`Every email, as it looks now (${r.emails.length}):`, ...r.emails.map((e, i) => `  ${String(i + 1).padStart(2)}. ${e.name.padEnd(18)} ${e.subject}`), "", `Open: ${join(dir, "index.html")}`].join("\n"),
+	);
+}
+
+/** How emails look:
+ *   docslink email look                                   show it
+ *   docslink email look --brand-name "Acme" --color "#1d4ed8" --logo https://…/logo.png --footer "Acme Inc · 1 Main St"
+ *   docslink email look --email invite --subject "…{{title}}…" --intro "…"   (--email invite --default: back to built-in)
+ *   docslink email look --layout wrapper.html  (must contain {{content}}; --no-layout to drop it)
+ *   docslink email look --reset                           everything back to built-in */
+async function cmdEmailLook(args) {
+	const t = target(args);
+	const body = {};
+	if (args.reset) body.reset = true;
+	const brand = {};
+	if (args["brand-name"] !== undefined) brand.name = args["brand-name"] === true ? "" : String(args["brand-name"]);
+	if (args.logo !== undefined) brand.logoUrl = args.logo === true || args.logo === false ? "" : String(args.logo);
+	if (args.color !== undefined) brand.color = String(args.color);
+	if (args.footer !== undefined) brand.footer = args.footer === true ? "" : String(args.footer);
+	if (Object.keys(brand).length) body.brand = brand;
+	if (args.email !== undefined) {
+		const kind = String(args.email);
+		if (args.default) body.texts = { [kind]: null };
+		else {
+			const o = {};
+			if (args.subject !== undefined) o.subject = String(args.subject);
+			if (args.intro !== undefined) o.intro = String(args.intro);
+			if (!Object.keys(o).length) fail("Add --subject and/or --intro (or --default to go back to the built-in text).");
+			body.texts = { [kind]: o };
+		}
+	}
+	if (args.layout === false) body.layoutHtml = "";
+	else if (args.layout !== undefined) {
+		const f = resolve(String(args.layout));
+		if (!existsSync(f)) fail(`No such file: ${f}`);
+		body.layoutHtml = readFileSync(f, "utf8");
+	}
+	if (Object.keys(body).length) await call(t, "PUT", "/api/email/look", JSON.stringify(body), { "Content-Type": "application/json" });
+	const look = await call(t, "GET", "/api/email/look");
+	out(args, look, () => {
+		const b = look.brand;
+		const lines = [
+			"Brand",
+			`  name     ${b.name || "(none)"}`,
+			`  logo     ${b.logoUrl || "(none)"}`,
+			`  colour   ${b.color}`,
+			`  footer   ${b.footer || "Sent with docslink (built-in)"}`,
+			`  layout   ${look.layoutHtml ? `your own HTML wrapper (${look.layoutHtml.length} characters)` : "built-in"}`,
+			"",
+			"Signer emails: subject and opening line (built-in unless marked *)",
+		];
+		for (const [kind, d] of Object.entries(look.defaults.texts)) {
+			const own = look.texts[kind] || {};
+			lines.push(`  ${kind}`, `    subject ${own.subject ? "* " + own.subject : d.subject}`, `    intro   ${own.intro ? "* " + own.intro : d.intro}`, `    can use ${look.placeholders[kind].map((p) => `{{${p}}}`).join(" ")}`);
+		}
+		lines.push("", "See every email: docslink email preview");
+		return lines.join("\n");
+	});
 }
 
 async function cmdDashboard(args) {
@@ -983,6 +1077,12 @@ Email alerts
                send emails through your own mail account (asks for the password; for Gmail, an app password)
   docslink email --provider cloudflare --from alerts@yourdomain.com
                or alerts through Cloudflare Email Routing (free; domain on Cloudflare; verified recipients only)
+  docslink email preview [--send [address]]
+               open every email docslink sends, with sample details, in your browser;
+               --send mails them all to you (your first alert address by default) instead
+  docslink email look [--brand-name "Acme"] [--logo https://…/logo.png] [--color "#1d4ed8"] [--footer "…"]
+               [--email invite --subject "…" --intro "…" | --email invite --default] [--layout file.html | --no-layout] [--reset]
+               how emails look: brand, and the subject and opening line of each email signers get
   docslink alerts [--to a@x.com,b@y.com] [--on finished|opened|off] [--no-common] [--signing signed,ready,declined|off]
                who gets an email when a link is read (checked every 10 min)
   docslink alerts test [--to x]   send a test email;  docslink alerts run: check now

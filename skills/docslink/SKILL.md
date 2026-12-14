@@ -319,7 +319,8 @@ docslink alerts --to "a@acme.com, b@acme.com" --on finished --json   # or --on o
 docslink alerts test --json      # sends a test email now
 ```
 
-Ask the user to confirm the test arrived (check spam).
+Ask the user to confirm the test arrived (check spam). Then offer how emails
+look (section 7) once, the first time email is set up.
 
 Common links and alerts: by default common links alert too, one email per
 visit. For a common link that goes somewhere public (a LinkedIn post, a
@@ -344,6 +345,8 @@ signed?".
   lock for finished documents: tell them nobody, them included, can delete
   those for the retention period (7 years by default), and use `--no-lock`
   if they don't want that.
+- **Right after setup**, before the first send, do section 7: show every
+  email signers will get and ask whether to change anything.
 - **Ask in one go** what you can't tell: each signer's name and email, whether
   they sign too (`--me`, signs last), the order (in order is the default;
   `--parallel` for everyone at once), an optional message, expiry (30 days).
@@ -382,6 +385,56 @@ signed?".
   needed. Say "simple electronic signature"; never call it qualified,
   advanced, court-admissible or "legally binding everywhere". Mention once
   that signing is a preview.
+
+## 7. How emails look
+
+docslink's emails are plain and clear by default: a short heading, the facts,
+one button, a footer "Sent with docslink". Owners usually want their own name
+and colour on them, and some want their own words. Do this once when email
+or signing is first set up, and whenever the user asks to change an email.
+
+1. **Show them.** `docslink email preview --json` writes every email (invite,
+   your turn, reminder, code, signed receipt, signed copy, cancelled, the
+   "ready to finish" notice, a link-read alert) with sample details to a
+   folder and opens it in the browser; the JSON lists each subject. Tell the
+   user it's open and what each email is for, in a line each. To see them in
+   a real inbox, `docslink email preview --send [address] --json` mails all
+   ten there (subjects start with [Preview]; their first alert address by
+   default).
+2. **Ask in one go** (options, not open questions):
+   - *Brand:* "Keep the docslink look, or put your name, logo and colour on
+     them?" If theirs: name (e.g. their company), button colour (a hex like
+     `#1d4ed8`; offer to take it from their website), logo (an https:// PNG or
+     JPG link; most email apps don't show SVG; skip if they have none), and
+     a footer line (company and address is common; empty keeps "Sent with
+     docslink").
+   - *Wording:* "Change what any email says?" Each email signers get
+     (`invite`, `reminder`, `yourTurn`, `otp`, `receipt`, `copy`, `cancelled`)
+     has a subject and an opening line they can rewrite, with placeholders
+     like `{{senderName}}`, `{{title}}`, `{{firstName}}`, `{{expires}}`,
+     `{{code}}`; `docslink email look --json` lists the current text and
+     which placeholders each email takes.
+   - *Own HTML (rare):* a whole HTML wrapper from their designer, if the brand
+     settings aren't enough. It must contain `{{content}}` (and may use
+     `{{preheader}}`, `{{brand}}`, `{{footer}}`, `{{color}}`, `{{subject}}`).
+3. **Apply**, then run `docslink email preview` again so they see the result,
+   and ask if it's right:
+
+```bash
+docslink email look --brand-name "Acme" --color "#1d4ed8" --logo https://acme.com/logo.png --footer "Acme Inc · 221 Market St, San Francisco" --json
+docslink email look --email invite --subject "{{senderName}} needs your signature on {{title}}" --intro "Hi {{firstName}}, here is the agreement we discussed." --json
+docslink email look --email invite --default --json     # that email back to the built-in text
+docslink email look --layout wrapper.html --json         # their own HTML; --no-layout drops it
+docslink email look --reset --json                       # everything back to the built-in look
+```
+
+What stays fixed, so a change can't break signing: the code itself, the
+"Review and sign" button and link, the deadline, the note that the link is
+only for that person, the list of attached files and the record numbers on
+the receipt. The code email's subject must keep `{{code}}` (people read the
+code in their inbox). Texts are plain text; the Worker refuses HTML in them,
+unknown placeholders and colours that aren't hex, and says why. Changes apply
+to every email sent from then on, including ones already queued.
 
 ## Dashboard
 

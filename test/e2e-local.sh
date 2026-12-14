@@ -95,7 +95,7 @@ assert(env.authed && env.mech === "PLAIN", "logged in to the mail server");
 assert(env.from === "<alerts@example.com>" && env.to[0] === "<owner@example.com>", "envelope " + JSON.stringify(env));
 assert(/^From: =\?UTF-8\?B\?[^\r\n]+<alerts@example\.com>$/m.test(eml), "encoded From header");
 const b64 = eml.split("Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")[1].split("\r\n--")[0];
-assert(/^This is a test from .* Alerts will look like this/.test(Buffer.from(b64.replace(/\r\n/g, ""), "base64").toString()), "text body decodes");
+assert(/This is a test from .* at http/.test(Buffer.from(b64.replace(/\r\n/g, ""), "base64").toString()), "text body decodes");
 assert(eml.split("\r\n").every((l) => l.length <= 998), "no line over 998 characters");
 ' "$WORK/mail"
 $CLI alerts --to "owner@example.com, second@example.com" --json >/dev/null
@@ -110,6 +110,28 @@ pass "alerts over SMTP: login, envelope, encoded headers, body; several emails s
 [[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') -ge 1 ]] || die "alert run sends"
 [[ $($CLI alerts run --json | node -pe 'JSON.parse(require("fs").readFileSync(0)).sent') == 0 ]] || die "alert run repeats"
 pass "alerts: settings, test email, one email per visit"
+$CLI email preview --no-open --out "$WORK/preview" --json | node -e '
+const r = JSON.parse(require("fs").readFileSync(0)); if (r.emails.length < 10) { console.error("FAIL  preview: " + r.emails.length); process.exit(1); }' || die "email preview"
+[[ -f "$WORK/preview/index.html" && -f "$WORK/preview/01-invite.html" ]] || die "preview files"
+$CLI email look --color red --json >/dev/null 2>&1 && die "look takes a bad colour"
+$CLI email look --brand-name "Jörg & Co" --color "#1D4ED8" --footer "Jörg & Co · 1 Main St" --email invite --subject "Sign {{title}} for {{senderName}}" --json >/dev/null || die "look set"
+$CLI email preview --no-open --out "$WORK/preview2" --json | grep -q '"subject": "Sign Services Agreement for Jane Doe"' || die "preview uses the custom subject"
+grep -q "#1d4ed8" "$WORK/preview2/01-invite.html" && grep -q "Jörg &amp; Co · 1 Main St" "$WORK/preview2/01-invite.html" || die "preview uses brand"
+$CLI alerts test --json | grep -q '"sent": true' || die "test email with brand"
+node -e '
+const fs = require("fs"), dir = process.argv[1], n = fs.readdirSync(dir).filter((f) => f.endsWith(".eml")).length;
+const eml = fs.readFileSync(dir + "/" + n + ".eml", "utf8");
+const part = (t) => Buffer.from(eml.split("Content-Type: " + t + "; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n")[1].split("\r\n--")[0].replace(/\r\n/g, ""), "base64").toString();
+if (!part("text/html").includes(">Jörg &amp; Co</span>") || !part("text/plain").includes("Jörg & Co · 1 Main St")) { console.error("FAIL  sent email has the brand"); process.exit(1); }
+' "$WORK/mail" || exit 1
+$CLI email preview --send --json | grep -q '"sent": 10' || die "preview --send"
+node -e '
+const fs = require("fs"), dir = process.argv[1], js = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(dir + "/" + f, "utf8")));
+const last = js.filter((j) => j.inConnection >= 1).sort((a, b) => b.inConnection - a.inConnection)[0];
+if (!(last.inConnection === 10 && last.to[0] === "<owner@example.com>")) { console.error("FAIL  preview --send: ten emails over one connection " + JSON.stringify(last)); process.exit(1); }
+' "$WORK/mail" || exit 1
+$CLI email look --reset --json | grep -q '"color": "#18181b"' || die "look reset"
+pass "email look: preview (files and --send over one connection), brand and wording used when sent, bad input refused, reset"
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$DOCSLINK_URL/dashboard") == 200 ]] || die "dashboard"
 pass "dashboard page"
 

@@ -314,7 +314,7 @@ async function main() {
 	const copyR = (await outbox()).filter((m) => m.to === "rae@example.com" && m.kind === "copy");
 	ok(copyR.length === 1, "one copy, not two");
 	ok(copyR[0].files.map((f: any) => f.filename).join() === "certificate.pdf,evidence.json", "large signed PDF: certificate and evidence attached, the PDF not");
-	const linkR = copyR[0].text.match(/Signed PDF: (\S+)/)?.[1] as string;
+	const linkR = copyR[0].text.match(/Download the signed PDF: (\S+)/)?.[1] as string;
 	const gotR = linkR ? await fetch(linkR) : null;
 	ok(gotR?.status === 200 && Buffer.from(await gotR.arrayBuffer()).equals(readFileSync(dlR.saved[0])), "…its link in the email serves the signed PDF");
 	ok((await fetch(linkR.replace(/[0-9a-f]{4}$/, "0000"))).status === 404, "a forged copy link → 404");
@@ -506,7 +506,7 @@ async function main() {
 	await signAs((await linkFor("max@example.com"))!, "max@example.com");
 	await runCron();
 	const alerts = (await outbox()).filter((m) => m.to === "alerts@example.com");
-	ok(alerts.some((m) => /Max signed Eleventh/.test(m.subject)) && alerts.some((m) => /Ready to finish: Eleventh/.test(m.subject)), "alerts: someone signed, ready to finish");
+	ok(alerts.some((m) => /Max signed “Eleventh/.test(m.subject)) && alerts.some((m) => /Ready to finish: “Eleventh/.test(m.subject)), "alerts: someone signed, ready to finish");
 	const r12 = send(pdf, "--to", "Ned <ned@example.com>", "--title", "Twelfth");
 	await runCron();
 	const tokN = (await linkFor("ned@example.com"))!;
@@ -515,7 +515,7 @@ async function main() {
 	const sN = (await signer(tokN, "verify", { code: await codeFor("ned@example.com") })).data.session;
 	await signer(tokN, "decline", { reason: "Not now" }, sN);
 	await runCron();
-	ok((await outbox()).some((m) => m.to === "alerts@example.com" && /Declined: Twelfth/.test(m.subject)), "alerts: someone declined");
+	ok((await outbox()).some((m) => m.to === "alerts@example.com" && /Declined: “Twelfth/.test(m.subject)), "alerts: someone declined");
 	const st = cli("sign", "status");
 	ok(st.email.sentToday.code + st.email.sentToday.other >= 0 && st.email.budget === 450 && st.email.codeReserve === 50, "status shows today's email use against the budget");
 
